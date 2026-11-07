@@ -15,15 +15,19 @@ BraiinsOS Antminer, or anything else with an open, documented API.
 
 ## Windows EXE (no Python needed)
 
-A ready-built single file is attached to this repository's **Releases** page.
-Download `Universal-Miner-Sweetspot.exe`, put it in a normal folder you can
-write to (not `C:\Program Files`), and run it:
+A ready-built single file ships in the repository root as
+[`Universal-Miner-Sweetspot.exe`](Universal-Miner-Sweetspot.exe), and the same
+file is attached to the **Releases** page. Download or copy it to a normal
+folder you can write to (not `C:\Program Files`), and run it:
 
 ```powershell
 Universal-Miner-Sweetspot.exe discover
 Universal-Miner-Sweetspot.exe scan 192.168.0.154
 Universal-Miner-Sweetspot.exe web --open
 ```
+
+To move it to another PC, copy that one file - there is nothing to install and
+no other file to bring along.
 
 It keeps `runs/`, `devices/` and `network-report.html` next to the EXE. The
 first start is a few seconds slower because the single file unpacks itself into
@@ -625,6 +629,7 @@ report generation, and the CLI exit codes. Exit code 0 means everything passed.
 ## Files
 
 ```
+Universal-Miner-Sweetspot.exe  ready-built Windows EXE (copy to any PC, no install)
 sweetspot.py              command line entry point
 config.json               safety / timing / plan defaults
 Find-Miners.bat           network discovery helper
