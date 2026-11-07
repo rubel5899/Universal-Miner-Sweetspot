@@ -1,0 +1,1131 @@
+#!/usr/bin/env python3
+"""Universal miner sweet-spot finder.
+
+Finds out what firmware a miner at a given IP is running, decides whether that
+firmware is open source and programmable, reads the firmware's own declared
+limits, then sweeps those limits and reports the most efficient setting.
+
+Usage
+-----
+    python sweetspot.py scan 192.168.0.154
+    python sweetspot.py scan 192.168.0.154 --json
+    python sweetspot.py discover
+    python sweetspot.py discover --subnet 192.168.0.0/24
+    python sweetspot.py run  192.168.0.154
+    python sweetspot.py run  192.168.0.154 --plan grid --yes
+    python sweetspot.py resume --dir runs/192.168.0.154_2026-10-25_19-03-20
+    python sweetspot.py web --open
+
+Nothing is written to a miner by ``scan``, ``discover`` or ``web``. ``run`` asks
+for confirmation before the first write, restores the original settings while it
+sweeps, and when it finishes on its own leaves the miner on the most efficient
+point it measured (read back and confirmed) and writes the report.
+
+Exit codes
+----------
+    0  sweep finished with usable results
+    1  device unreachable
+    2  run failed (no telemetry, no original settings, ...)
+    3  sweep finished but no usable point
+    4  stopped by a safety guard (temperature / errors / power)
+    5  firmware is not open source or not programmable - refused
+    6  credentials required
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import socket
+import sys
+import time
+import traceback
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
+
+#: Where the Python modules live.  In a PyInstaller build this is the temporary
+#: extraction directory (``sys._MEIPASS``); bundled read-only data is found there.
+FROZEN = bool(getattr(sys, "frozen", False))
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUNDLE_DIR = getattr(sys, "_MEIPASS", HERE) if FROZEN else HERE
+
+#: Where writable files belong (``runs/``, ``devices/``, the report, config).
+#: Next to the EXE when frozen, next to ``sweetspot.py`` when run from source.
+APP_DIR = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else HERE
+os.environ.setdefault("SWEETSPOT_HOME", APP_DIR)
+
+if BUNDLE_DIR not in sys.path:
+    sys.path.insert(0, BUNDLE_DIR)
+
+from minerscan import detect as detect_mod  # noqa: E402
+from minerscan import discover as discover_mod  # noqa: E402
+from minerscan import fingerprints, report, sweep  # noqa: E402
+from minerscan import webui as webui_mod  # noqa: E402
+from minerscan.settings import load_settings, timing_for  # noqa: E402
+from minerscan.util import (atomic_write_json, banner, fmt, log, note, now,  # noqa: E402
+                           num, parse_target, safe_name)
+
+#: Prefer a user-edited config next to the EXE; fall back to the bundled copy.
+DEFAULT_CONFIG = os.path.join(APP_DIR, "config.json")
+if not os.path.exists(DEFAULT_CONFIG):
+    DEFAULT_CONFIG = os.path.join(BUNDLE_DIR, "config.json")
+
+
+# --------------------------------------------------------------------- helpers
+def _load(config_path: Optional[str]) -> Dict[str, Any]:
+    path = config_path or DEFAULT_CONFIG
+    if not os.path.exists(path) and config_path:
+        raise SystemExit(f"config not found: {path}")
+    return load_settings(path)
+
+
+class _Tee:
+    """Write log output to the original stdout and a per-run file.
+
+    ``util.log`` already flushes every line, so the browser only needs to read
+    the finished file.  Keeping a file handle here is the equivalent of the
+    Gamma project's ``live_<ip>.log``.
+    """
+
+    def __init__(self, *streams) -> None:
+        self.streams = streams
+
+    def write(self, text: str) -> int:
+        for stream in self.streams:
+            if stream is None:
+                continue
+            try:
+                stream.write(text)
+            except (OSError, ValueError):
+                pass
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in self.streams:
+            if stream is None:
+                continue
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _human_time(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    if seconds < 90:
+        return f"{seconds}s"
+    minutes, secs = divmod(seconds, 60)
+    if minutes < 90:
+        return f"{minutes}m {secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m"
+
+
+def _confirm(prompt: str) -> bool:
+    try:
+        return input(prompt).strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+
+def _apply_overrides(settings: Dict[str, Any], args) -> None:
+    timing = dict(settings.get("timing") or {})
+    if getattr(args, "settle", None) is not None:
+        timing["settle_time_seconds"] = float(args.settle)
+    if getattr(args, "measure", None) is not None:
+        timing["measure_time_seconds"] = float(args.measure)
+    if getattr(args, "samples", None) is not None:
+        timing["samples_per_point"] = int(args.samples)
+    settings["timing"] = timing
+
+
+def _json_print(payload: Any) -> None:
+    print(json.dumps(payload, indent=2, default=str))
+
+
+# ------------------------------------------------------------------ presenting
+def print_detection(detection: detect_mod.Detection) -> None:
+    info = detection.info
+    fw = fingerprints.describe(info.family)
+    banner(f"FIRMWARE DETECTION  -  {detection.target}")
+
+    ports = ", ".join(str(p) for p in detection.open_ports) or "none"
+    note(f"open ports     : {ports}")
+    if detection.ssh_banner:
+        note(f"ssh banner     : {detection.ssh_banner[:110]}")
+    note(f"firmware family: {info.family_label}  (confidence {detection.confidence})")
+    note(f"firmware build : {info.firmware}")
+    note(f"device         : {info.label}")
+    if info.algorithm and info.algorithm != "unknown":
+        note(f"algorithm      : {info.algorithm}  ({info.coin})")
+    note(f"open source    : {'YES' if info.open_source else 'NO'}  ({info.license or 'unknown'})")
+    if info.source_url:
+        note(f"source         : {info.source_url}")
+    note(f"programmable   : {'YES' if detection.programmable else 'NO'}")
+    if fw.tuning:
+        note(f"tuning knob    : {fw.tuning}")
+
+    caps = detection.capabilities
+    if caps and caps.knobs:
+        print()
+        note("declared limits (read from the firmware itself):")
+        for knob in caps.knobs:
+            note(
+                f"  {knob.label:<14} {fmt(knob.minimum, 0)}-{fmt(knob.maximum, 0)} {knob.unit}"
+                f"   default {fmt(knob.default, 0)}   {len(knob.values)} allowed values"
+            )
+            spaced = " ".join(knob.format(value) for value in knob.values)
+            note(f"  {'':<14} [{spaced}]")
+        if caps.max_power_w:
+            note(f"  {'power cap':<14} {fmt(caps.max_power_w, 0)} W")
+
+    lines = list(info.evidence) + list(caps.evidence if caps else [])
+    if lines:
+        print()
+        note("evidence:")
+        for line in lines:
+            note(f"  - {line}")
+    if info.notes:
+        note("notes:")
+        for line in info.notes:
+            note(f"  - {line}")
+    if detection.warnings:
+        note("warnings:")
+        for line in detection.warnings:
+            note(f"  ! {line}")
+
+    print()
+    if detection.error:
+        note(f"RESULT: not usable - {detection.error}")
+    elif detection.auth_required:
+        note("RESULT: reachable but locked - re-run with --user and --password")
+    elif detection.programmable:
+        note("RESULT: ready to sweep.")
+    elif info.family == "unknown":
+        note("RESULT: unknown firmware - nothing can be generated for it.")
+    elif not info.open_source:
+        note(f"RESULT: NOT PROGRAMMABLE - {info.family_label} is closed-source firmware, "
+             "so its limits cannot be discovered or changed. No sweep is possible.")
+    else:
+        note(f"RESULT: NOT PROGRAMMABLE - {info.family_label} is open source, but it exposes "
+             "no safe frequency/voltage/power setting. No sweep is possible.")
+    print("=" * 70, flush=True)
+
+
+def print_plan(planner: sweep.Planner, caps, timing: Dict[str, Any]) -> None:
+    preview = planner.preview()
+    banner("SWEEP PLAN")
+    note(f"mode      : {preview.get('label', planner.mode)}")
+    note(f"points    : {preview.get('points', 0)}")
+    for stage in preview.get("stages") or []:
+        if "what" in stage:
+            note(f"  stage {stage['stage']}: {stage['what']:<55} {stage['points']} points")
+        else:
+            values = stage.get("values") or []
+            note(f"  {stage['knob']:<12} {len(values)} values: "
+                 + " ".join(f"{float(v):g}" for v in values))
+    settle = num(timing.get("settle_time_seconds"), 150)
+    measure = num(timing.get("measure_time_seconds"), 300)
+    total = preview.get("points", 0) * (settle + measure) + 30
+    note(f"timing    : {settle:g}s settle + {measure:g}s measure per point")
+    note(f"estimated : ~{_human_time(total)}")
+    print("=" * 70, flush=True)
+
+
+def device_config(detection: detect_mod.Detection, settings: Dict[str, Any],
+                  planner: Optional[sweep.Planner] = None) -> Dict[str, Any]:
+    summary = detect_mod.detection_summary(detection)
+    payload: Dict[str, Any] = {
+        "generated": datetime.now().isoformat(timespec="seconds"),
+        "tool": "universal-miner-sweetspot",
+        "version": 1,
+        "target": summary["target"],
+        "detection": summary,
+        "safety": settings.get("safety"),
+        "timing": settings.get("timing"),
+    }
+    if planner is not None:
+        payload["sweep_plan"] = planner.preview()
+        payload["how_to_run"] = f"python sweetspot.py run {detection.target}"
+    return payload
+
+
+def save_device_config(detection: detect_mod.Detection, settings: Dict[str, Any],
+                       planner: Optional[sweep.Planner] = None,
+                       directory: Optional[str] = None,
+                       quiet: bool = False) -> str:
+    directory = directory or os.path.join(HERE, "devices")
+    name = safe_name(detection.target.replace(":", "_"))
+    path = os.path.join(directory, f"{name}.json")
+    atomic_write_json(path, device_config(detection, settings, planner))
+    if not quiet:
+        log(f"device config saved: {path}")
+    return path
+
+
+def _outdir_for(detection: detect_mod.Detection, override: Optional[str]) -> str:
+    if override:
+        return os.path.abspath(override)
+    name = safe_name(detection.target.replace(":", "_"))
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    return os.path.join(HERE, "runs", f"{name}_{stamp}")
+
+
+# ------------------------------------------------------------------- commands
+def cmd_scan(args) -> int:
+    settings = _load(args.config)
+    detection = detect_mod.detect(
+        args.target,
+        user=args.user,
+        password=args.password,
+        timeout=args.timeout,
+        settings=settings,
+        preflight=not args.no_preflight,
+        verbose=not args.json,
+    )
+
+    if args.json:
+        _json_print(detect_mod.detection_summary(detection))
+    else:
+        print_detection(detection)
+
+    if not args.no_save:
+        save_device_config(detection, settings, quiet=args.json)
+
+    if not detection.open_ports:
+        return 1
+    if detection.auth_required and not detection.programmable:
+        return 6
+    if not detection.programmable:
+        return 5
+    return 0
+
+
+def _refuse(detection: detect_mod.Detection) -> int:
+    info = detection.info
+    if not detection.open_ports:
+        log(f"FAILED: nothing answered at {detection.target}")
+        return 1
+    if detection.auth_required:
+        log("FAILED: the device needs a login - re-run with --user root --password <password>")
+        return 6
+    if info.family == "unknown":
+        log("FAILED: could not identify the firmware, so no sweep plan can be generated.")
+        log("        Try 'python sweetspot.py scan <ip>' for the port/fingerprint details.")
+        return 5
+    if not info.open_source:
+        log(f"REFUSED: {info.family_label} is closed-source firmware ({info.license}).")
+        log("         Its limits are not discoverable and it has no safe API to tune,")
+        log("         so this tool will not touch it.")
+        return 5
+    log(f"REFUSED: {info.family_label} is open source, but it exposes no writable")
+    log("         frequency / voltage / power-target control.")
+    for line in info.notes:
+        log(f"         {line}")
+    return 5
+
+
+def cmd_run(args) -> int:
+    settings = _load(args.config)
+    detection = detect_mod.detect(
+        args.target,
+        user=args.user,
+        password=args.password,
+        timeout=args.timeout,
+        settings=settings,
+    )
+    if not args.quiet:
+        print_detection(detection)
+
+    return _run_detection(detection, settings, args)
+
+
+def _describe_point(point: Dict[str, Any], caps) -> str:
+    """'600 MHz @ 1200 mV' for the knobs present in *point*."""
+    bits = []
+    for knob in caps.knobs:
+        value = point.get(knob.key)
+        if value is None:
+            continue
+        try:
+            bits.append(knob.format(value))
+        except Exception:
+            bits.append(str(value))
+    return " @ ".join(bits) if bits else str(point)
+
+
+def _record_saved(outdir: str, point: Optional[Dict[str, Any]], label: str = "",
+                  error: str = "") -> None:
+    """Add the saved-point fields to the run's run.json (best effort)."""
+    path = os.path.join(outdir, "run.json")
+    data: Any = {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    data["saved_point"] = point
+    data["saved_label"] = label if point else ""
+    data["saved_at"] = now().isoformat(timespec="seconds") if point else ""
+    data["save_error"] = error
+    try:
+        atomic_write_json(path, data)
+    except OSError:
+        pass
+
+
+def _save_best_point(detection, caps, result, outdir: str,
+                     priority: str) -> Optional[Dict[str, Any]]:
+    """Leave the miner on the run's recommended (most efficient) point.
+
+    The engine restores the originals when a sweep ends, so the winner is
+    written afterwards and confirmed with a read-back.  If the write or the
+    read-back fails, the original settings are restored again - the miner is
+    never left on an unconfirmed point.
+    """
+    # Save the winner even when the sweep stopped early (guard trip, Ctrl-C,
+    # a disk that filled up): the chosen point is still one that was measured
+    # with verdict OK.  Only a run with no usable point - or one whose
+    # originals could not be restored, meaning the miner is not answering - is
+    # left untouched.
+    if not result.results or result.restore_error:
+        return None
+    if result.stop_reason:
+        log(f"  sweep stopped early ({result.stop_reason})")
+        log("  saving the most efficient point measured so far")
+    try:
+        chosen = report.choose(result.results, priority)
+    except Exception:
+        chosen = None
+    if not chosen:
+        return None
+
+    point: Dict[str, Any] = {}
+    for knob in caps.writable_knobs:
+        if chosen.get(knob.key) is not None:
+            point[knob.key] = chosen[knob.key]
+    if not point:
+        return None
+    adapter = detection.adapter
+    if adapter is None:
+        return None
+    label = _describe_point(point, caps)
+
+    error = ""
+    for attempt in range(3):
+        try:
+            adapter.apply(point)
+            error = ""
+            break
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            log(f"  ! could not save {label} (attempt {attempt + 1}): {error}")
+            time.sleep(3)
+
+    mismatch: List[str] = []
+    if not error:
+        # The firmware can report the new value a moment after the write, so
+        # give the read-back a few short attempts before calling it a failure.
+        for attempt in range(4):
+            mismatch = []
+            try:
+                reading = adapter.read()
+            except Exception as exc:
+                mismatch = [f"could not read it back: {exc}"]
+            else:
+                for knob in caps.writable_knobs:
+                    if knob.key not in point:
+                        continue
+                    reported = reading.applied.get(knob.report_key)
+                    if reported is None:
+                        continue
+                    target = float(point[knob.key])
+                    if abs(float(reported) - target) > max(2.0, abs(target) * 0.02):
+                        mismatch.append(f"{knob.label} is {float(reported):g}, expected {target:g}")
+            if not mismatch:
+                break
+            if attempt < 3:
+                time.sleep(2)
+
+    if error or mismatch:
+        problem = error or "; ".join(mismatch)
+        note(f"  ! could not save {label}: {problem}")
+        try:
+            adapter.restore(result.original)
+            log("  original settings restored instead")
+        except Exception as exc:
+            log(f"  !! could not restore the originals either: {exc}")
+        _record_saved(outdir, None, label, problem)
+        return {"point": None, "label": label, "error": problem}
+
+    log(f"saved to the miner: {label} (most efficient point, read back and confirmed)")
+    _record_saved(outdir, point, label, "")
+    return {"point": point, "label": label, "error": ""}
+
+
+def _run_detection(detection: detect_mod.Detection, settings: Dict[str, Any], args) -> int:
+    """Plan, confirm, sweep, report. Shared by ``run`` and ``discover``."""
+    if not detection.programmable or not detection.capabilities:
+        return _refuse(detection)
+
+    caps = detection.capabilities
+    planner = sweep.make_planner(caps, settings, mode=args.plan)
+    settings["timing"] = timing_for(settings, detection.info.family)
+    _apply_overrides(settings, args)
+
+    save_device_config(detection, settings, planner)
+
+    if not args.quiet:
+        print_plan(planner, caps, settings["timing"])
+        if detection.warnings:
+            note("pre-flight warnings:")
+            for line in detection.warnings:
+                note(f"  ! {line}")
+            print()
+
+    if getattr(args, "dry_run", False):
+        _json_print(device_config(detection, settings, planner).get("sweep_plan"))
+        return 0
+
+    if not args.yes:
+        note(f"About to write {planner.preview().get('points', 0)} setting(s) to "
+             f"{detection.target}. The originals are restored while it runs, and the "
+             f"most efficient point is saved at the end.")
+        if not _confirm("  Continue? [y/N] "):
+            log("cancelled - nothing was written")
+            return 0
+
+    outdir = _outdir_for(detection, getattr(args, "outdir", None))
+    log(f"results folder: {outdir}")
+
+    engine = sweep.Engine(
+        adapter=detection.adapter,
+        caps=caps,
+        settings=settings,
+        outdir=outdir,
+        planner=planner,
+        priority=args.priority,
+        keep=args.keep,
+        force=args.force,
+        stop_file=getattr(args, "stop_file", "") or "",
+    )
+    result = engine.run()
+
+    saved = _save_best_point(detection, caps, result, outdir, args.priority)
+
+    ctx = {
+        "detection": detection,
+        "caps": caps,
+        "run": result,
+        "priority": args.priority,
+        "saved": saved,
+    }
+    try:
+        paths = report.write_reports(outdir, ctx)
+    except Exception as exc:  # a report failure must not hide the data
+        log(f"  ! could not write the report: {type(exc).__name__}: {exc}")
+        paths = {}
+
+    print()
+    if paths.get("text"):
+        log(f"report: {paths['text']}")
+        with open(paths["text"], "r", encoding="utf-8") as fh:
+            print(fh.read())
+    else:
+        log(f"no report written; raw data is in {outdir}")
+
+    # Pull the HTML report up when the run finishes, as the web console does.
+    # The console's background run passes --no-open because the browser page
+    # opens the report itself; a manual CLI run gets it automatically.
+    if paths.get("html") and getattr(args, "open", True):
+        _open_file(paths["html"])
+
+    if result.code == 0:
+        log("done.")
+    elif result.code == 3:
+        log("finished, but no usable measurement - see the report.")
+    elif result.code == 4:
+        log(f"stopped for safety: {result.stop_reason}")
+    else:
+        log(f"failed: {result.message or result.stop_reason}")
+    return result.code
+
+
+def cmd_resume(args) -> int:
+    outdir = os.path.abspath(args.dir)
+    run_path = os.path.join(outdir, "run.json")
+    if not os.path.exists(run_path):
+        log(f"no run.json in {outdir} - nothing to resume")
+        return 2
+    with open(run_path, "r", encoding="utf-8") as fh:
+        previous = json.load(fh)
+
+    target = str(previous.get("ip") or "")
+    if not target:
+        log("run.json has no IP - cannot resume")
+        return 2
+    log(f"resuming {target} from {outdir}")
+
+    settings = _load(args.config)
+    detection = detect_mod.detect(
+        target,
+        user=args.user,
+        password=args.password,
+        timeout=args.timeout,
+        settings=settings,
+    )
+    if not detection.programmable or not detection.capabilities:
+        return _refuse(detection)
+
+    caps = detection.capabilities
+    planner = sweep.make_planner(caps, settings, mode=args.plan or previous.get("plan_mode"))
+    settings["timing"] = timing_for(settings, detection.info.family)
+    _apply_overrides(settings, args)
+
+    engine = sweep.Engine(
+        adapter=detection.adapter,
+        caps=caps,
+        settings=settings,
+        outdir=outdir,
+        planner=planner,
+        priority=args.priority or previous.get("priority") or "efficiency",
+        keep=args.keep,
+        force=args.force,
+        stop_file=getattr(args, "stop_file", "") or "",
+    )
+    engine.load_previous()
+
+    if not args.yes:
+        print_plan(planner, caps, settings["timing"])
+        note(f"{len(engine.results)} point(s) already recorded; the rest will run now.")
+        if not _confirm("  Continue? [y/N] "):
+            log("cancelled - nothing was written")
+            return 0
+
+    result = engine.run()
+    priority = args.priority or previous.get("priority") or "efficiency"
+    saved = _save_best_point(detection, caps, result, outdir, priority)
+    ctx = {
+        "detection": detection,
+        "caps": caps,
+        "run": result,
+        "priority": args.priority or "efficiency",
+        "saved": saved,
+    }
+    paths = report.write_reports(outdir, ctx)
+    if paths.get("text"):
+        with open(paths["text"], "r", encoding="utf-8") as fh:
+            print(fh.read())
+    if paths.get("html") and getattr(args, "open", True):
+        _open_file(paths["html"])
+    return result.code
+
+
+def _parse_ports(text: str) -> List[int]:
+    ports: List[int] = []
+    for chunk in str(text or "").replace(";", ",").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        try:
+            port = int(chunk)
+        except ValueError:
+            raise SystemExit(f"bad port {chunk!r} - use numbers like 80,8080,4028")
+        if not 1 <= port <= 65535:
+            raise SystemExit(f"port {port} is out of range")
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def _parse_subnets(values: Optional[List[str]]) -> List[str]:
+    subnets: List[str] = []
+    for value in values or []:
+        for chunk in str(value).split(","):
+            chunk = chunk.strip()
+            if chunk and chunk not in subnets:
+                subnets.append(chunk)
+    return subnets
+
+
+def _open_file(path: str) -> None:
+    """Open *path* (a file or a URL) with the desktop's default handler."""
+    try:
+        if hasattr(os, "startfile"):          # Windows
+            os.startfile(path)                # type: ignore[attr-defined]
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", path])
+    except OSError as exc:
+        note(f"  ! could not open {path}: {exc}")
+
+
+def _console_listening(url: str, timeout: float = 0.6) -> bool:
+    """True when *url* answers as this web console.
+
+    A plain TCP connect is not enough: a stale static server on the console's
+    port would accept the connection and then answer ``/network`` with its own
+    404.  The console identifies itself with its ``Server`` header, so only
+    that counts as "the console is running".
+
+    The miner IPs in the saved report are links into that console, so the
+    report is only worth opening in a browser while the console answers.
+    """
+    parts = urlsplit(url)
+    host = parts.hostname or webui_mod.DEFAULT_HOST
+    port = parts.port or webui_mod.DEFAULT_PORT
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            pass
+    except OSError:
+        return False
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("HEAD", "/")
+        server = str(conn.getresponse().getheader("Server") or "")
+        return server.startswith("SweetspotConsole")
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _pick_miners(miners: List[discover_mod.Found]) -> List[int]:
+    """Ask which miners to look at. Returns zero-based indexes."""
+    if len(miners) == 1:
+        try:
+            answer = input("  Check this miner? [Y/n]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return []
+        return [] if answer in ("n", "no", "q", "quit") else [0]
+
+    while True:
+        try:
+            raw = input(
+                f"  Which one do you want to check? [1-{len(miners)}, "
+                "numbers like '1 3', a=all, q=quit]: "
+            )
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return []
+        text = raw.strip().lower()
+        if text in ("q", "quit", ""):
+            return []
+        if text in ("a", "all", "*"):
+            return list(range(len(miners)))
+        indexes = []
+        valid = True
+        for token in text.replace(",", " ").split():
+            if not token.isdigit():
+                valid = False
+                break
+            number = int(token)
+            if not 1 <= number <= len(miners):
+                valid = False
+                break
+            indexes.append(number - 1)
+        if valid and indexes:
+            return sorted(set(indexes))
+        note(f"  please type numbers between 1 and {len(miners)}, or 'a' / 'q'")
+
+
+def _show_detection(detection: detect_mod.Detection, settings: Dict[str, Any],
+                    save: bool = True) -> None:
+    print_detection(detection)
+    if save:
+        save_device_config(detection, settings)
+
+
+def cmd_discover(args) -> int:
+    settings = _load(args.config)
+    subnets = _parse_subnets(args.subnet)
+    ports = _parse_ports(args.ports) if args.ports else list(discover_mod.DISCOVERY_PORTS)
+
+    try:
+        found = discover_mod.discover(
+            subnets=subnets or None,
+            ports=ports,
+            timeout=args.probe_timeout,
+            workers=args.workers,
+            deep_timeout=min(4.0, float(args.timeout)),
+            settings=settings,
+            user=args.user,
+            password=args.password,
+            verbose=not args.json,
+        )
+    except ValueError as exc:
+        log(f"FAILED: {exc}")
+        return 2
+
+    if args.json:
+        _json_print(found.summary())
+        return 0 if found.miners else 1
+
+    banner("MINERS ON THIS NETWORK")
+    for line in discover_mod.format_list(found, show_others=args.show_unknown):
+        print(line, flush=True)
+    print("=" * 70, flush=True)
+
+    html_path = ""
+    if not args.no_html:
+        target = args.html or os.path.join(APP_DIR, discover_mod.DEFAULT_HTML)
+        console_url = "" if args.no_links else (
+            args.console_url or
+            f"http://{webui_mod.DEFAULT_HOST}:{webui_mod.DEFAULT_PORT}"
+        ).rstrip("/")
+        try:
+            html_path = discover_mod.write_html(
+                found, target, show_others=args.show_unknown, console_url=console_url
+            )
+            log(f"HTML report: {html_path}")
+            if console_url and _console_listening(console_url):
+                note(f"  miner IPs link to {console_url}/miner/<ip> - console is running")
+            elif console_url:
+                note(f"  miner IPs link to {console_url}/miner/<ip>")
+                note("  ! the console is not running, so those links open nothing yet.")
+                note("    start it with: python sweetspot.py web --open  (or Open-Console.bat)")
+        except OSError as exc:
+            note(f"  ! could not write the HTML report: {exc}")
+        if html_path and args.open:
+            # Open the report through the console whenever it is up: that page
+            # is the same report and its IP links lead to each miner's
+            # sweet-spot page.  A plain file:// copy has nothing to serve
+            # those links, so only fall back to it with the warning above.
+            if console_url and _console_listening(console_url):
+                _open_file(f"{console_url}/network")
+            else:
+                _open_file(html_path)
+
+    if not found.miners:
+        log("no miner was found - check the subnet, or pass --subnet 192.168.0.0/24")
+        return 1
+
+    if args.all:
+        chosen = list(range(len(found.miners)))
+    else:
+        chosen = _pick_miners(found.miners)
+    if not chosen:
+        log("nothing selected - nothing was touched")
+        return 0
+
+    selected = [found.miners[index] for index in chosen]
+    detections: List[detect_mod.Detection] = []
+    for index, miner in enumerate(selected, 1):
+        if len(selected) > 1:
+            banner(f"[{index}/{len(selected)}]  {miner.target}")
+        detection = detect_mod.detect(
+            miner.target,
+            user=args.user,
+            password=args.password,
+            timeout=args.timeout,
+            settings=settings,
+        )
+        _show_detection(detection, settings, save=not args.no_save)
+        detections.append(detection)
+
+    sweepable = [d for d in detections if d.programmable and d.capabilities]
+    if not sweepable:
+        log("none of the selected miners can be swept - see the reasons above.")
+        return 5
+
+    if not args.yes:
+        note(
+            f"{len(sweepable)} miner(s) can be swept. This writes settings, takes "
+            "a while, and restores the originals afterwards, then saves each miner's "
+            "most efficient point."
+        )
+        if not _confirm("  Sweep now? [y/N] "):
+            log("sweeps skipped - nothing was changed")
+            return 0
+
+    worst = 0
+    for detection in sweepable:
+        run_args = argparse.Namespace(
+            config=args.config,
+            plan=args.plan,
+            priority=args.priority,
+            settle=args.settle,
+            measure=args.measure,
+            samples=args.samples,
+            outdir=None,
+            yes=True,
+            keep=args.keep,
+            force=args.force,
+            quiet=False,
+            dry_run=False,
+            open=False,
+        )
+        banner(f"SWEEPING {detection.target}")
+        code = _run_detection(detection, settings, run_args)
+        if code and not worst:
+            worst = code
+    return worst
+
+
+def cmd_web(args) -> int:
+    """Start the web console. Sweeps are spawned from the miner page."""
+    settings = _load(getattr(args, "config", None))
+    port = int(getattr(args, "port", webui_mod.DEFAULT_PORT))
+    host = str(getattr(args, "host", webui_mod.DEFAULT_HOST))
+    timeout = float(getattr(args, "timeout", 4.0))
+    report = webui_mod.report_path()
+    banner("SWEET-SPOT WEB CONSOLE")
+    note(f"network report : {report}")
+    if not os.path.isfile(report):
+        note("  ! no report there yet - run Find-Miners.bat or 'python sweetspot.py discover'")
+    note("sweeps         : Start on a miner page (CLI window, confirmation, restore, save best)")
+    print("=" * 70, flush=True)
+    return webui_mod.serve(
+        host=host,
+        port=port,
+        settings=settings,
+        open_browser=bool(getattr(args, "open", False)),
+        timeout=timeout,
+    )
+
+
+def cmd_devices(args) -> int:
+    directory = os.path.join(HERE, "devices")
+    if not os.path.isdir(directory):
+        log("no devices/ folder yet - run 'scan <ip>' first")
+        return 0
+    files = sorted(f for f in os.listdir(directory) if f.endswith(".json"))
+    if not files:
+        log("no saved devices yet - run 'scan <ip>' first")
+        return 0
+    banner("SAVED DEVICES")
+    for name in files:
+        path = os.path.join(directory, name)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        det = data.get("detection") or {}
+        fw = det.get("firmware") or {}
+        note(
+            f"{data.get('target', name):<22} {str(fw.get('label', '?')):<26} "
+            f"programmable={'yes' if fw.get('programmable') else 'no':<3} "
+            f"generated={data.get('generated', '?')}"
+        )
+    print("=" * 70)
+    return 0
+
+
+# --------------------------------------------------------------------- parsing
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sweetspot.py",
+        description="Find the most efficient setting for any open-source miner.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    parser.add_argument("--config", help="path to config.json (default: next to this script)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def common(p, credentials: bool = True) -> None:
+        p.add_argument("target", help="miner address, e.g. 192.168.0.154 or 192.168.0.154:8080")
+        p.add_argument("--config", dest="config", default=argparse.SUPPRESS,
+                       help="path to config.json (default: next to this script)")
+        if credentials:
+            p.add_argument("--user", help="login user (BraiinsOS/LuxOS usually root)")
+            p.add_argument("--password", help="login password")
+        p.add_argument("--timeout", type=float, default=6.0, help="HTTP timeout per request (s)")
+
+    scan = sub.add_parser("scan", help="detect firmware and print its declared limits (read-only)")
+    common(scan)
+    scan.add_argument("--json", action="store_true", help="print the detection as JSON")
+    scan.add_argument("--no-save", action="store_true", help="do not write devices/<ip>.json")
+    scan.add_argument("--no-preflight", action="store_true", help="skip the live sanity checks")
+    scan.set_defaults(func=cmd_scan)
+
+    discover = sub.add_parser(
+        "discover", help="find miners on the local network, then pick one to check"
+    )
+    discover.add_argument("--config", dest="config", default=argparse.SUPPRESS,
+                          help="path to config.json (default: next to this script)")
+    discover.add_argument("--subnet", action="append",
+                          help="network to search, e.g. 192.168.0.0/24 or 192.168.0 "
+                               "(repeatable; default: this PC's own /24)")
+    discover.add_argument("--ports",
+                          help="ports to probe (default: " +
+                               ",".join(str(p) for p in discover_mod.DISCOVERY_PORTS) + ")")
+    discover.add_argument("--probe-timeout", type=float, default=discover_mod.DEFAULT_TIMEOUT,
+                          help="connect timeout per port while searching (s)")
+    discover.add_argument("--workers", type=int, default=discover_mod.DEFAULT_WORKERS,
+                          help="parallel connections while searching")
+    discover.add_argument("--timeout", type=float, default=6.0, help="HTTP timeout per request (s)")
+    discover.add_argument("--user", help="login user for locked miners (BraiinsOS/LuxOS)")
+    discover.add_argument("--password", help="login password")
+    discover.add_argument("--all", action="store_true",
+                          help="do not ask which miner - use every one that was found")
+    discover.add_argument("--yes", "-y", action="store_true",
+                          help="sweep without asking again")
+    discover.add_argument("--show-unknown", action="store_true",
+                          help="also list the devices that answered but are not miners")
+    discover.add_argument("--html", nargs="?", const=discover_mod.DEFAULT_HTML, default=None,
+                          metavar="PATH",
+                          help="write a browser-viewable report "
+                               f"(default: {discover_mod.DEFAULT_HTML})")
+    discover.add_argument("--no-html", action="store_true",
+                          help="do not write the HTML report")
+    discover.add_argument("--open", action="store_true",
+                          help="open the HTML report in the default browser")
+    discover.add_argument("--console-url", default=None,
+                          help="base URL the report's miner IPs link to "
+                               f"(default: http://{webui_mod.DEFAULT_HOST}:{webui_mod.DEFAULT_PORT})")
+    discover.add_argument("--no-links", action="store_true",
+                          help="write the report without clickable miner IPs")
+    discover.add_argument("--no-save", action="store_true",
+                          help="do not write devices/<ip>.json")
+    discover.add_argument("--plan", choices=["auto", "grid"], help="auto (adaptive) or grid (full)")
+    discover.add_argument("--priority", choices=["efficiency", "hashrate"], default="efficiency")
+    discover.add_argument("--settle", type=float)
+    discover.add_argument("--measure", type=float)
+    discover.add_argument("--samples", type=int)
+    discover.add_argument("--keep", action="store_true")
+    discover.add_argument("--force", action="store_true")
+    discover.add_argument("--json", action="store_true", help="print the discovery as JSON and stop")
+    discover.set_defaults(func=cmd_discover)
+
+    run = sub.add_parser("run", help="sweep the firmware's own limits and recommend a setting")
+    common(run)
+    run.add_argument("--plan", choices=["auto", "grid"], help="auto (adaptive) or grid (full)")
+    run.add_argument("--priority", choices=["efficiency", "hashrate"], default="efficiency",
+                     help="what to save and recommend (default: efficiency)")
+    run.add_argument("--settle", type=float, help="settle seconds per point")
+    run.add_argument("--measure", type=float, help="measure seconds per point")
+    run.add_argument("--samples", type=int, help="telemetry samples per point")
+    run.add_argument("--outdir", help="results folder (default: runs/<ip>_<timestamp>)")
+    run.add_argument("--log", metavar="PATH",
+                     help="also write console output to this file (per-run live log)")
+    run.add_argument("--stop-file", metavar="PATH",
+                     help="stop cleanly when this file appears (restores the originals)")
+    run.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
+    run.add_argument("--keep", action="store_true", help="leave the last tested setting applied")
+    run.add_argument("--force", action="store_true", help="sweep even with no pool work")
+    run.add_argument("--dry-run", action="store_true", help="print the plan and exit")
+    run.add_argument("--quiet", action="store_true", help="skip the detection and plan output")
+    run.add_argument("--no-open", dest="open", action="store_false",
+                     help="do not open the HTML report when the run finishes "
+                          "(it opens by default)")
+    run.set_defaults(func=cmd_run)
+
+    resume = sub.add_parser("resume", help="continue an interrupted run")
+    resume.add_argument("--dir", required=True, help="results folder of the interrupted run")
+    resume.add_argument("--config", dest="config", default=argparse.SUPPRESS,
+                        help="path to config.json (default: next to this script)")
+    resume.add_argument("--user")
+    resume.add_argument("--password")
+    resume.add_argument("--timeout", type=float, default=6.0)
+    resume.add_argument("--plan", choices=["auto", "grid"])
+    resume.add_argument("--priority", choices=["efficiency", "hashrate"])
+    resume.add_argument("--settle", type=float)
+    resume.add_argument("--measure", type=float)
+    resume.add_argument("--samples", type=int)
+    resume.add_argument("--yes", "-y", action="store_true")
+    resume.add_argument("--keep", action="store_true")
+    resume.add_argument("--force", action="store_true")
+    resume.add_argument("--log", metavar="PATH",
+                        help="also write console output to this file (per-run live log)")
+    resume.add_argument("--stop-file", metavar="PATH",
+                        help="stop cleanly when this file appears (restores the originals)")
+    resume.add_argument("--no-open", dest="open", action="store_false",
+                        help="do not open the HTML report when the run finishes "
+                             "(it opens by default)")
+    resume.set_defaults(func=cmd_resume)
+
+    web = sub.add_parser(
+        "web",
+        help="serve the read-only console (network report + per-miner pages)",
+    )
+    web.add_argument("--config", dest="config", default=argparse.SUPPRESS,
+                     help="path to config.json (default: next to this script)")
+    web.add_argument("--host", default=webui_mod.DEFAULT_HOST,
+                     help=f"interface to bind (default: {webui_mod.DEFAULT_HOST})")
+    web.add_argument("--port", type=int, default=webui_mod.DEFAULT_PORT,
+                     help=f"port to listen on (default: {webui_mod.DEFAULT_PORT})")
+    web.add_argument("--open", action="store_true",
+                     help="open the console in the default browser")
+    web.add_argument("--timeout", type=float, default=4.0,
+                     help="seconds allowed for one read of a miner (default: 4.0)")
+    web.set_defaults(func=cmd_web)
+
+    devices = sub.add_parser("devices", help="list the generated per-miner configs")
+    devices.set_defaults(func=cmd_devices)
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    log_path = str(getattr(args, "log", "") or "")
+    handle = None
+    previous_stdout = None
+    if log_path:
+        folder = os.path.dirname(os.path.abspath(log_path))
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        try:
+            handle = open(log_path, "a", encoding="utf-8", buffering=1)
+        except OSError as exc:
+            print(f"could not open the run log {log_path}: {exc}", flush=True)
+        else:
+            previous_stdout = sys.stdout
+            sys.stdout = _Tee(previous_stdout, handle)
+    try:
+        return int(args.func(args) or 0)
+    except KeyboardInterrupt:
+        print()
+        log("interrupted")
+        return 130
+    finally:
+        if previous_stdout is not None:
+            sys.stdout = previous_stdout
+        if handle is not None:
+            handle.close()
+
+
+def _record_startup_crash() -> None:
+    """Keep an uncaught startup traceback where the launcher can show it.
+
+    ``Open-Console.bat`` runs the console with no window, so anything that
+    fails before the console's own log tee exists (a bad ``config.json``, for
+    example) would otherwise vanish.  The launcher prints the tail of
+    ``console-server.log`` when startup fails.
+    """
+    path = os.environ.get("SWEETSPOT_CONSOLE_LOG", "").strip()
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8", errors="replace") as handle:
+            handle.write(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] "
+                         "the console could not start\n")
+            traceback.print_exc(file=handle)
+            handle.flush()
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except BaseException:
+        _record_startup_crash()
+        traceback.print_exc()
+        sys.exit(2)

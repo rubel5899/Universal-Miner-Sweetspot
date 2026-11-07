@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sample - only the 14 names doubled</title>
+<style>
+:root{
+  --bg:#05080f;--panel:#0b1220;--line:rgba(126,164,214,.14);--line-soft:rgba(126,164,214,.07);
+  --text:#e7eefc;--muted:#8aa0bf;--dim:#657c9c;--cyan:#22d3ee;--violet:#a78bfa;
+  --green:#34d399;--amber:#fbbf24;--rose:#fb7185;
+  --mono:"Cascadia Mono","JetBrains Mono",Consolas,"Liberation Mono",monospace;
+  --sans:"Segoe UI Variable Display","Segoe UI",Inter,system-ui,-apple-system,sans-serif;
+  --radius:18px;--shadow:0 24px 60px -34px rgba(0,0,0,.95);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;z-index:-3;pointer-events:none;background:
+  radial-gradient(900px 520px at 12% -8%,rgba(34,211,238,.16),transparent 62%),
+  radial-gradient(820px 560px at 88% 4%,rgba(168,85,247,.15),transparent 62%),
+  radial-gradient(760px 560px at 62% 92%,rgba(232,121,249,.09),transparent 65%),
+  linear-gradient(180deg,#060b15 0%,#05080f 48%,#04070d 100%)}
+body::after{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;opacity:.5;background-image:
+  linear-gradient(rgba(126,164,214,.045) 1px,transparent 1px),
+  linear-gradient(90deg,rgba(126,164,214,.045) 1px,transparent 1px);
+  background-size:64px 64px;mask-image:radial-gradient(1200px 700px at 50% 0%,#000 0%,transparent 78%)}
+a{color:inherit}
+.wrap{max-width:1320px;margin:0 auto;padding:0 28px}
+.strip{background:linear-gradient(90deg,rgba(34,211,238,.13),rgba(167,139,250,.12));border-bottom:1px solid rgba(34,211,238,.18);
+  font:10px/1.4 var(--mono);letter-spacing:.11em;text-transform:uppercase;color:#c8e9f2}
+.strip .wrap{display:flex;justify-content:space-between;gap:16px;padding-top:7px;padding-bottom:7px}
+.strip b{color:#fff;font-weight:600}
+.strip .right{color:#9fc4d0;white-space:nowrap}
+.top{position:sticky;top:0;z-index:30;background:rgba(5,9,17,.78);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;align-items:center;gap:18px;height:70px}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;min-width:0}
+.brand img{width:40px;height:40px;border-radius:11px;object-fit:cover;border:1px solid rgba(34,211,238,.3);background:#07101d;
+  box-shadow:0 0 22px -6px rgba(34,211,238,.45)}
+.brand video{height:52px;width:400px;max-width:calc(100vw - 240px);display:block;border-radius:11px;object-fit:cover;
+  border:1px solid rgba(34,211,238,.3);background:#07101d;box-shadow:0 0 22px -6px rgba(34,211,238,.45)}
+.brand .name{display:flex;flex-direction:column;gap:3px;line-height:1}
+.brand .name b{font-size:14.5px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.brand .name span{font:9px var(--mono);letter-spacing:.2em;color:var(--dim);text-transform:uppercase;white-space:nowrap}
+.top .spacer{margin-left:auto}
+.btn{display:inline-flex;align-items:center;gap:7px;border-radius:10px;padding:8px 13px;border:1px solid var(--line);
+  background:rgba(255,255,255,.03);color:var(--text);font:600 10.5px var(--mono);letter-spacing:.07em;text-transform:uppercase;
+  text-decoration:none;cursor:pointer;transition:.18s;white-space:nowrap}
+.btn:hover{border-color:rgba(34,211,238,.4);background:rgba(34,211,238,.06)}
+.btn.ghost{background:rgba(255,255,255,.02)}
+.btn.primary{border-color:rgba(34,211,238,.45);background:linear-gradient(180deg,rgba(34,211,238,.18),rgba(34,211,238,.07));color:#dffaff}
+.btn.primary:hover{border-color:rgba(34,211,238,.7);background:rgba(34,211,238,.16)}
+.btn.danger{border-color:rgba(251,113,133,.4);background:rgba(251,113,133,.07);color:#ffd6dc}
+.btn.danger:hover{border-color:rgba(251,113,133,.65);background:rgba(251,113,133,.13)}
+.btn:disabled,.btn[disabled]{opacity:.45;cursor:not-allowed;border-color:var(--line);background:rgba(255,255,255,.02);color:var(--muted)}
+.btn[aria-disabled="true"]{opacity:.62;border-color:var(--line);background:rgba(255,255,255,.025);color:var(--muted);cursor:pointer}
+.btn[aria-disabled="true"]:hover{border-color:rgba(126,164,214,.3);background:rgba(255,255,255,.04)}
+.btn.missing{opacity:.8;border-style:dashed}
+.runwarn{margin:0 0 10px;border:1px solid rgba(251,191,36,.34);background:rgba(251,191,36,.09);
+  color:#ffe2a8;border-radius:12px;padding:10px 13px;font-size:11.5px;line-height:1.5}
+.runwarn b{color:#fff}
+.runbar{display:flex;flex-direction:column;gap:7px;margin:0 0 14px;padding:12px 14px;border-radius:13px;
+  border:1px solid var(--line);background:rgba(255,255,255,.025)}
+.runbar-main{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.runhint{font-size:10.5px;line-height:1.5;color:var(--dim)}
+.runstate{font:9.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-left:4px}
+.runstate.bad{color:#ffb0bc}
+.runstate.ok{color:#7ce7c1}
+.runstate.busy{color:#8ee9f7}
+.logcard{margin-bottom:14px}
+pre.log{margin:0;max-height:290px;overflow:auto;padding:13px 14px;border-radius:11px;border:1px solid var(--line-soft);
+  background:rgba(3,7,14,.72);font:10.5px/1.65 var(--mono);color:#b9d2ee;white-space:pre-wrap;word-break:break-word}
+pre.log.minerlog{color:#c6f2de;border-color:rgba(52,211,153,.16)}
+.logcard .card-foot{margin-top:9px;padding-top:9px}
+#minerLogState.live{color:#7ce7c1;border-color:rgba(52,211,153,.3);background:rgba(52,211,153,.07)}
+#minerLogState.bad{color:#ffb0bc;border-color:rgba(251,113,133,.32);background:rgba(251,113,133,.08)}
+.stamp .age{color:#9fc4d0}
+.stamp .age.bad{color:#ffb0bc}
+.runsum{display:grid;gap:5px;margin-bottom:11px}
+.runrow{display:flex;justify-content:space-between;gap:16px;font-size:10px;color:var(--dim)}
+.runrow b{font:500 10px var(--mono);color:#a9bfd9;text-align:right;word-break:break-word}
+main{padding-bottom:8px}
+.eyebrow{display:flex;align-items:center;gap:9px;font:10px/1 var(--mono);letter-spacing:.17em;text-transform:uppercase;color:var(--cyan)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(52,211,153,.55)}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);
+  background:rgba(255,255,255,.025);font:9.5px/1.6 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.chip.cyan{color:#8ee9f7;border-color:rgba(34,211,238,.3);background:rgba(34,211,238,.07)}
+.chip.green{color:#7ce7c1;border-color:rgba(52,211,153,.3);background:rgba(52,211,153,.07)}
+.chip.violet{color:#c8b8ff;border-color:rgba(167,139,250,.3);background:rgba(167,139,250,.08)}
+.chip.amber{color:#f6d58a;border-color:rgba(251,191,36,.3);background:rgba(251,191,36,.07)}
+.chip.rose{color:#ffb0bc;border-color:rgba(251,113,133,.32);background:rgba(251,113,133,.08)}
+.chip.slate{color:#a8bad4;border-color:rgba(148,163,184,.22);background:rgba(148,163,184,.06)}
+.back{display:inline-flex;align-items:center;gap:7px;margin:24px 0 2px;font:10px var(--mono);letter-spacing:.1em;
+  text-transform:uppercase;color:var(--muted);text-decoration:none}
+.back:hover{color:#fff}
+.head{display:flex;justify-content:space-between;align-items:flex-end;gap:26px;padding:12px 0 22px;flex-wrap:wrap}
+.head h1{margin:11px 0 7px;font-size:clamp(32px,4vw,50px);font-weight:650;letter-spacing:-.035em;line-height:1.03}
+.head h1 .ip{color:var(--cyan);font-family:var(--mono);font-size:.62em;letter-spacing:-.02em;vertical-align:middle;margin-left:10px}
+.head .sub{font-size:12.5px;color:var(--muted)}
+.head .sub code{font:11px var(--mono);color:#c2d5ee}
+.head .chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:12px}
+.head .side{display:flex;flex-direction:column;align-items:flex-end;gap:9px;flex:0 0 auto}
+.stamp{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;font:9px var(--mono);
+  letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.stamp b{color:#cfe2f8;font-weight:600}
+.banner{display:flex;gap:12px;padding:13px 15px;border-radius:13px;border:1px solid var(--line);margin-bottom:14px;
+  font-size:12.5px;line-height:1.55;background:rgba(255,255,255,.02)}
+.banner b{font-weight:650;color:#fff}
+.banner ul{margin:5px 0 0;padding-left:16px}
+.banner li{margin:2px 0}
+.banner.info{background:rgba(34,211,238,.055);border-color:rgba(34,211,238,.24);color:#c7edf6}
+.banner.warn{background:rgba(251,191,36,.055);border-color:rgba(251,191,36,.26);color:#f3e1b4}
+.banner.bad{background:rgba(251,113,133,.06);border-color:rgba(251,113,133,.3);color:#ffd0d8}
+.banner.limited{background:rgba(148,163,184,.055);border-color:rgba(148,163,184,.24);color:#c9d6e8}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.tile{position:relative;overflow:hidden;border-radius:14px;border:1px solid var(--line);
+  background:linear-gradient(165deg,rgba(17,28,49,.78),rgba(7,12,23,.86));padding:14px 16px 12px;box-shadow:var(--shadow)}
+.tile .lab{font:9px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.tile .val{display:flex;align-items:baseline;gap:4px;margin-top:9px;font:600 27px/1 var(--mono);letter-spacing:-.04em;color:#fff}
+.tile .val small{font:10px var(--mono);color:var(--dim)}
+.tile .sub{margin-top:7px;font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.warn .val{color:#ffd784}
+.tile.bad .val{color:#ff9fae}
+.tile.dim .val{color:var(--dim)}
+.tiles.stale .val{opacity:.35}
+.liveissues{margin:0 0 14px;border:1px solid rgba(251,191,36,.34);background:rgba(251,191,36,.09);
+  color:#ffe2a8;border-radius:12px;padding:10px 14px;font-size:11.5px;line-height:1.55}
+.liveissues b{color:#fff}
+.liveissues ul{margin:7px 0 0;padding-left:18px}
+.prov-row.dim{opacity:.5}
+.grid2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(310px,.85fr);gap:13px;margin-bottom:13px}
+.card{position:relative;border-radius:var(--radius);border:1px solid var(--line);
+  background:linear-gradient(165deg,rgba(17,28,49,.72),rgba(7,12,23,.86));box-shadow:var(--shadow);padding:19px 20px}
+.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.card-title{font-size:14px;font-weight:650;letter-spacing:-.01em}
+.card-sub{font:9px var(--mono);letter-spacing:.11em;text-transform:uppercase;color:var(--dim);margin-top:3px}
+.card-head .chips{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.chart{border-radius:11px;overflow:hidden;border:1px solid var(--line-soft);background:rgba(4,9,17,.35)}
+.chart svg{display:block;width:100%;height:auto}
+.chart table{padding:2px 12px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;font-size:10px;color:var(--dim)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.note{margin:10px 0 0;font-size:10.5px;line-height:1.55;color:var(--dim)}
+.note b{color:#f0cd8a;font-weight:600}
+.gauges{display:grid;gap:13px}
+.g-head{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:11.5px;color:var(--muted)}
+.g-head b{font:600 11px var(--mono);color:#dbe9fa}
+.g-track{height:6px;margin-top:7px;border-radius:99px;background:rgba(255,255,255,.055);overflow:hidden}
+.g-track i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#22d3ee,#3b82f6)}
+.gauge.warn .g-track i{background:linear-gradient(90deg,#fbbf24,#f59e0b)}
+.gauge.bad .g-track i{background:linear-gradient(90deg,#fb7185,#ef4444)}
+.gauge.na .g-track i{width:0}
+.g-foot{margin-top:5px;font:9px var(--mono);color:var(--dim)}
+.gauge.bad .g-foot{color:#ff9fae}
+.gauge.warn .g-foot{color:#f4cf86}
+.card-foot{margin-top:14px;padding-top:11px;border-top:1px solid var(--line);font:9px/1.6 var(--mono);color:var(--dim)}
+.plan-stats{display:flex;gap:26px;padding:0 0 14px;border-bottom:1px solid var(--line);margin-bottom:15px;flex-wrap:wrap}
+.plan-stat b{display:block;font:600 23px/1 var(--mono);letter-spacing:-.03em;color:#fff}
+.plan-stat span{display:block;margin-top:5px;font:9px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.stage{display:grid;grid-template-columns:30px 1fr;gap:11px;position:relative;padding-bottom:14px}
+.stage::before{content:"";position:absolute;left:14px;top:31px;bottom:0;width:1px;background:var(--line)}
+.stage:last-of-type::before{display:none}
+.stage-no{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:rgba(34,211,238,.075);
+  border:1px solid rgba(34,211,238,.24);color:#a5effa;font:600 10.5px var(--mono)}
+.stage b{display:block;font-size:12.5px;font-weight:600;line-height:1.35;padding-top:1px}
+.stage span{display:block;margin-top:3px;font:9.5px var(--mono);color:var(--dim)}
+.vals{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.vals span{font:9.5px var(--mono);padding:2px 6px;border-radius:5px;border:1px solid var(--line);color:#9fb4d0;background:rgba(255,255,255,.02)}
+.safety{display:flex;flex-wrap:wrap;gap:5px;margin-top:13px;padding-top:13px;border-top:1px solid var(--line)}
+.state{display:flex;gap:11px;align-items:flex-start;padding:12px 13px;border-radius:11px;
+  border:1px solid rgba(251,191,36,.24);background:rgba(251,191,36,.05);margin-bottom:13px}
+.state b{display:block;font-size:12.5px;font-weight:650;color:#ffe6af}
+.state p{margin:4px 0 0;font-size:10.5px;line-height:1.5;color:#cbb98f}
+.state.green{border-color:rgba(52,211,153,.26);background:rgba(52,211,153,.055)}
+.state.green b{color:#a7f3d0}
+.state.green p{color:#93c9b3}
+.state.limited{border-color:rgba(148,163,184,.24);background:rgba(148,163,184,.05)}
+.state.limited b{color:#d8e4f4}
+.state.limited p{color:#93a8c2}
+table.compare{width:100%;border-collapse:collapse}
+table.compare th{text-align:left;padding:0 0 8px;border-bottom:1px solid var(--line);font:8.5px var(--mono);
+  letter-spacing:.11em;text-transform:uppercase;color:var(--dim);font-weight:500}
+table.compare th:last-child,table.compare td:last-child{text-align:right}
+table.compare td{padding:8px 0;border-bottom:1px solid var(--line-soft);font-size:11px;color:var(--muted);vertical-align:top}
+table.compare td:nth-child(2){font-family:var(--mono);color:#dce9fb;font-size:10.5px}
+table.compare td:last-child{font-family:var(--mono);color:#fff;font-size:10.5px;white-space:nowrap}
+table.compare tr:last-child td{border-bottom:0}
+table.telemetry th:last-child,table.telemetry td:last-child{text-align:left;white-space:normal}
+.compare-note{margin-top:11px;padding-top:10px;border-top:1px solid var(--line);font-size:10.5px;line-height:1.55;color:var(--dim)}
+.compare-note b{color:#c8dcf5;font-weight:600}
+.empty{display:flex;gap:11px;align-items:flex-start;padding:13px;border-radius:11px;border:1px dashed rgba(148,163,184,.26);background:rgba(148,163,184,.035)}
+.empty b{display:block;font-size:12.5px;color:#dbe7f7;font-weight:650}
+.empty p{margin:4px 0 0;font-size:10.5px;line-height:1.55;color:var(--dim)}
+.limits{margin:13px 0 0;padding:0;list-style:none;display:grid;gap:7px}
+.limits li{position:relative;padding-left:17px;font-size:11px;line-height:1.5;color:var(--muted)}
+.limits li::before{content:"";position:absolute;left:0;top:6px;width:6px;height:6px;border-radius:2px;background:rgba(251,113,133,.7)}
+.notes{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.notes li{position:relative;padding-left:16px;font-size:11.5px;line-height:1.55;color:var(--muted)}
+.notes li::before{content:"";position:absolute;left:0;top:6px;width:5px;height:5px;border-radius:50%;background:rgba(34,211,238,.65)}
+.prov-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(230px,.7fr);gap:22px}
+.prov{display:grid;gap:6px;align-content:start}
+.prov-row{display:flex;justify-content:space-between;gap:16px;font-size:10px;color:var(--dim)}
+.prov-row b{font:500 10px var(--mono);color:#a9bfd9;text-align:right;word-break:break-word}
+footer{border-top:1px solid var(--line);margin-top:26px;padding:18px 0 24px;color:var(--dim);font-size:10px;line-height:1.6}
+footer .wrap{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
+footer b{color:var(--muted);font-weight:500}
+.fatal{max-width:680px;margin:12vh auto;padding:26px;border-radius:var(--radius);border:1px solid var(--line);
+  background:linear-gradient(165deg,rgba(17,28,49,.8),rgba(7,12,23,.9));box-shadow:var(--shadow)}
+.fatal h1{margin:8px 0 10px;font-size:26px;letter-spacing:-.02em}
+.fatal p{color:var(--muted);font-size:13px;line-height:1.6}
+.fatal code{font:11.5px var(--mono);color:#a9e9f4;background:rgba(34,211,238,.08);padding:2px 5px;border-radius:4px}
+@media (max-width:1100px){
+  .grid2{grid-template-columns:1fr}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .prov-grid{grid-template-columns:1fr}
+  .head .side{align-items:flex-start}
+  .stamp{justify-content:flex-start}
+}
+@media (max-width:720px){
+  .wrap{padding:0 16px}
+  .top .wrap{height:64px}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .head h1{font-size:32px}
+  .head h1 .ip{display:block;margin:6px 0 0}
+  .strip .right{display:none}
+  .chart{overflow-x:auto}
+  .chart svg{min-width:600px}
+  .plan-stats{gap:18px}
+  .brand .name span{display:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.001ms!important;animation-duration:.001ms!important}}
+
+.ul-status{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;
+  margin-left:7px;vertical-align:-2px;flex:0 0 auto;color:#8aa0bf}
+.ul-status.is-running{color:#22d3ee}
+.ul-status.is-stopping{color:#fbbf24}
+.ul-status:not(.is-running)::before{content:"";width:6px;height:6px;border-radius:50%;
+  background:currentColor;opacity:.65}
+.ul-status.is-waiting{color:#657c9c}
+.ul-status.is-done{color:#34d399}
+.ul-status.is-failed{color:#fb7185}
+.ul-status.is-stopped{color:#fbbf24}
+
+.head h1 .ul-status{width:26px;height:26px;margin-left:12px;vertical-align:text-bottom}
+.ul-status .ul-blocks{display:none;position:relative;width:26px;height:26px}
+.ul-status.is-running .ul-blocks{display:block}
+.ul-status .ul-blocks b{position:absolute;top:0;left:0;width:9px;height:9px;border-radius:2px;
+  background:currentColor;opacity:0;
+  transform:translate(var(--sx),var(--sy)) rotate(var(--sr)) scale(.65);
+  animation:ul-bb-build 1.8s ease-in-out infinite;animation-delay:calc(var(--i) * .045s)}
+@keyframes ul-bb-build{
+  0%{opacity:0;transform:translate(var(--sx),var(--sy)) rotate(var(--sr)) scale(.65)}
+  14%{opacity:.55}
+  58%{opacity:1;transform:translate(var(--tx),var(--ty)) rotate(0deg) scale(1)}
+  80%{opacity:1;transform:translate(var(--tx),var(--ty)) rotate(0deg) scale(1)}
+  92%,100%{opacity:0;transform:translate(var(--tx),var(--ty)) rotate(0deg) scale(.92)}
+}
+@media (prefers-reduced-motion:reduce){
+  .ul-status .ul-blocks b{animation:none;opacity:1;
+    transform:translate(var(--tx),var(--ty)) rotate(0deg) scale(1)}
+}
+
+.rt-card{padding:0;overflow:hidden;margin-bottom:14px}
+.rt-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;
+  padding:15px 16px 12px;border-bottom:1px solid var(--line-soft);
+  background:linear-gradient(180deg,rgba(34,211,238,.055),rgba(34,211,238,0))}
+.rt-eyebrow{display:flex;align-items:center;gap:8px;font:9px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--cyan)}
+.rt-title{margin:6px 0 0;font-size:17px;font-weight:650;letter-spacing:-.02em}
+.rt-sub{margin-top:5px;font:9px/1.5 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.rt-sub code{font:9px var(--mono);color:#bcd6f2;text-transform:none;letter-spacing:0}
+.rt-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rt-seg{display:flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:rgba(255,255,255,.02)}
+.rt-seg button{appearance:none;border:0;background:transparent;color:var(--muted);font:600 9px var(--mono);
+  letter-spacing:.09em;text-transform:uppercase;padding:7px 10px;cursor:pointer;transition:.15s}
+.rt-seg button+button{border-left:1px solid var(--line-soft)}
+.rt-seg button:hover{color:#fff;background:rgba(34,211,238,.07)}
+.rt-seg button.on{color:#dffaff;background:rgba(34,211,238,.16)}
+.rt-updated{font:9px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);min-width:126px;text-align:right}
+.rt-updated.bad{color:#ffb0bc}
+.rt-live{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;
+  border:1px solid rgba(52,211,153,.3);background:rgba(52,211,153,.07);
+  font:9px/1.6 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:#7ce7c1}
+.rt-live .pulse{width:6px;height:6px;border-radius:50%;background:#34d399;animation:rtpulse 2s infinite}
+.rt-live.paused{border-color:rgba(251,191,36,.34);background:rgba(251,191,36,.08);color:#f6d58a}
+.rt-live.paused .pulse{background:#fbbf24;animation:none}
+@keyframes rtpulse{0%{box-shadow:0 0 0 0 rgba(52,211,153,.55)}70%{box-shadow:0 0 0 7px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}
+.rt-now{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-bottom:1px solid var(--line-soft);background:rgba(3,7,14,.35)}
+.rt-now>div{padding:11px 14px;border-left:1px solid var(--line-soft);min-width:0}
+.rt-now>div:first-child{border-left:0}
+.rt-now .k{font:8px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-now .v{margin-top:5px;font:600 18px/1 var(--mono);letter-spacing:-.03em;color:#fff;display:flex;align-items:baseline;gap:3px;white-space:nowrap}
+.rt-now .v small{font:9px var(--mono);color:var(--dim);letter-spacing:0}
+.rt-now .v.warn{color:#ffd784}
+.rt-now .v.bad{color:#ff9fae}
+.rt-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 16px 0}
+.rt-grid.small{grid-template-columns:repeat(4,minmax(0,1fr));padding-top:4px}
+.rt-chart{border:1px solid var(--line-soft);border-radius:12px;background:rgba(3,7,14,.42);padding:10px 11px 8px;min-width:0;transition:border-color .15s}
+.rt-chart:hover{border-color:rgba(34,211,238,.22)}
+.rt-chart-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.rt-chart-label{font:17px var(--mono);letter-spacing:.11em;text-transform:uppercase;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-chart-val{white-space:nowrap}
+.rt-chart-val b{font:600 15px var(--mono);letter-spacing:-.03em;color:#fff}
+.rt-chart-val small{font:8.5px var(--mono);color:var(--dim);margin-left:3px}
+.rt-cv{position:relative;margin-top:6px}
+.rt-cv canvas{display:block;width:100%;height:112px}
+.rt-grid.small .rt-cv canvas{height:80px}
+.rt-tip{position:absolute;top:0;left:0;pointer-events:none;background:rgba(5,9,17,.97);
+  border:1px solid rgba(34,211,238,.3);border-radius:8px;padding:6px 8px;font:9px/1.55 var(--mono);
+  color:#dbe4f0;white-space:nowrap;box-shadow:0 10px 26px -14px #000;z-index:5}
+.rt-tip b{color:#fff}
+.rt-tip .tt-time{color:#8ee9f7;letter-spacing:.08em;text-transform:uppercase;font-size:8px;margin-bottom:3px}
+.rt-tip span{display:block}
+.rt-tip i{display:inline-block;width:7px;height:2px;border-radius:2px;background:var(--c);margin-right:4px;vertical-align:middle}
+.rt-chart-foot{display:flex;justify-content:space-between;gap:8px;margin-top:7px;font:8px var(--mono);color:var(--dim);letter-spacing:.03em;flex-wrap:wrap}
+.rt-chart-legend{display:flex;gap:9px;flex-wrap:wrap}
+.rt-chart-legend span{display:inline-flex;align-items:center;gap:4px}
+.rt-chart-legend i{width:8px;height:2px;border-radius:2px;background:var(--c)}
+.rt-range{color:#5f7796;white-space:nowrap}
+.rt-subhead{display:flex;align-items:center;gap:10px;padding:16px 16px 8px;font:8.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+.rt-subhead::after{content:"";flex:1;height:1px;background:var(--line-soft)}
+.rt-foot{padding:12px 16px 14px;border-top:1px solid var(--line-soft);margin-top:14px;font:8.5px/1.75 var(--mono);color:var(--dim)}
+.rt-foot b{color:#a9bfd9;font-weight:500}
+.rt-foot .missing{color:#f6d58a}
+.rt-foot code{font:8.5px var(--mono);color:#bcd6f2}
+.rt-morechips{display:flex;gap:5px;flex-wrap:wrap;padding:10px 16px 0}
+@media(max-width:1180px){
+  .rt-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rt-grid.small{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .rt-now{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .rt-now>div:nth-child(4){border-left:0}
+}
+@media(max-width:760px){
+  .rt-grid,.rt-grid.small{grid-template-columns:1fr}
+  .rt-now{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rt-now>div:nth-child(odd){border-left:0}
+}
+
+.phonecard{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);
+  gap:12px;align-items:center;width:fit-content;max-width:100%;margin:18px 0 4px;
+  padding:11px 13px 11px 11px;border-radius:14px;overflow:hidden;
+  border:1px solid rgba(34,211,238,.3);
+  background:
+    radial-gradient(420px 160px at 4% -60%,rgba(34,211,238,.2),transparent 68%),
+    linear-gradient(160deg,rgba(15,28,48,.94),rgba(6,11,21,.94));
+  box-shadow:0 20px 46px -34px rgba(34,211,238,.6),inset 0 1px 0 rgba(255,255,255,.07)}
+.phonecard::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.09) 46%,transparent 60%);
+  transform:translateX(-120%);animation:pc-shine 8s ease-in-out infinite}
+@keyframes pc-shine{0%,60%{transform:translateX(-120%)}86%,100%{transform:translateX(120%)}}
+.pc-eyebrow{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font:8.5px var(--mono);
+  letter-spacing:.12em;text-transform:uppercase;color:var(--cyan)}
+.pc-eyebrow .pc-dot{width:5px;height:5px;border-radius:50%;background:#34d399;
+  box-shadow:0 0 0 3px rgba(52,211,153,.12)}
+.pc-ssid{padding:1px 7px;border-radius:99px;border:1px solid rgba(34,211,238,.26);
+  background:rgba(34,211,238,.1);color:#dffaff;letter-spacing:.07em}
+.pc-url{display:inline-block;max-width:100%;margin-top:6px;font:600 11px/1.4 var(--mono);
+  letter-spacing:-.01em;color:#dffaff;text-decoration:none;padding:4px 8px;border-radius:7px;
+  word-break:break-all;border:1px solid rgba(34,211,238,.3);background:rgba(4,12,22,.6);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05);
+  transition:border-color .18s,box-shadow .18s,color .18s}
+.pc-url:hover{color:#fff;border-color:rgba(34,211,238,.7);
+  box-shadow:0 0 20px -8px rgba(34,211,238,.8)}
+.pc-hint{margin-top:6px;max-width:250px;font-size:9.5px;line-height:1.45;color:var(--muted)}
+.pc-hint code,.pc-warn code{font:9px var(--mono);color:#bcd6f2}
+.pc-qr{width:92px;height:92px;padding:5px;border-radius:10px;background:#fff;
+  box-shadow:0 0 0 1px rgba(255,255,255,.2),0 14px 30px -20px #000}
+.pc-qr svg{display:block;width:100%;height:100%}
+.pc-qr.empty{display:grid;place-items:center;padding:9px;color:#04121f;
+  font:600 8.5px var(--mono);text-align:center}
+.pc-copy{font-size:8.5px;padding:4px 9px}
+.pc-actions{display:flex;align-items:center;gap:8px;margin-top:7px}
+.pc-copied{font:8px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:#7ce7c1}
+.phonecard.off{border-color:rgba(251,191,36,.32);background:
+    radial-gradient(420px 160px at 4% -60%,rgba(251,191,36,.15),transparent 68%),
+    linear-gradient(160deg,rgba(30,27,18,.94),rgba(8,11,18,.94))}
+.phonecard.off .pc-eyebrow .pc-dot{background:#fbbf24;box-shadow:0 0 0 3px rgba(251,191,36,.14)}
+.pc-warn{margin-top:5px;max-width:250px;font-size:9px;line-height:1.45;color:#f3e1b4}
+@media(max-width:560px){
+  .phonecard{grid-template-columns:1fr;width:100%}
+  .pc-qr{width:84px;height:84px}
+}
+@media(prefers-reduced-motion:reduce){.phonecard::before{animation:none;display:none}}
+
+body{padding:0}
+.sample{max-width:1320px;margin:0 auto;padding:30px 28px 0}
+.sample .eyebrow{margin-bottom:10px}
+.sample h1{margin:0 0 8px;font-size:clamp(26px,3.4vw,40px);font-weight:650;letter-spacing:-.03em}
+.sample p{margin:0 0 22px;max-width:860px;font-size:13px;line-height:1.6;color:var(--muted)}
+.sample .stage{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 20px}
+.sample .stage .chip{padding:6px 12px;font-size:10.5px}
+.rt-head .rt-tools,.rt-foot{display:none}
+.rt-card{margin-bottom:14px}
+.rt-cv svg{display:block;width:100%;height:100%}
+.sample-foot{max-width:1320px;margin:16px auto 34px;padding:0 28px;font:10px/1.7 var(--mono);
+  letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+@media(max-width:560px){.sample{padding:22px 16px 0}.sample-foot{padding:0 16px}}
+</style>
+</head><body>
+<div class="sample">
+  <div class="eyebrow">Sample preview &middot; static snapshot, not the live console</div>
+  <h1>Only the 14 names doubled</h1>
+  <p>Every box keeps its original look: same padding, borders, colours, graph heights and
+  values. The only change is the type of the 14 names, 8.5 &rarr; 17 px. Values stay 15 px
+  and units 8.5 px. Values are the live readings from 192.168.0.131 at capture time; the
+  curves are illustrative only.</p>
+  <div class="stage">
+    <span class="chip cyan">names 8.5 &rarr; 17 px</span>
+    <span class="chip green">values left at 15 px</span>
+    <span class="chip green">units left at 8.5 px</span>
+    <span class="chip violet">nothing else touched</span>
+  </div>
+  <section class="card rt-card" id="rtCard" aria-label="Real-time performance"><div class="rt-head"><div><div class="rt-eyebrow"><span class="rt-live" id="rtLive"><i class="pulse"></i> live</span><span>polled every 2 s</span></div><h2 class="rt-title" id="rtTitle">Real-time performance</h2><div class="rt-sub">Rolling history of every value the miner reports &middot; source <code>GET /api/system/info</code> (the console&rsquo;s existing <code>/live</code> poll)</div></div><div class="rt-tools"><div class="rt-seg" role="group" aria-label="Time window"><button type="button" data-window="60" aria-pressed="false" aria-label="1 m window">1 m</button><button type="button" data-window="300" aria-pressed="true" aria-label="5 m window" class="on">5 m</button><button type="button" data-window="900" aria-pressed="false" aria-label="15 m window">15 m</button><button type="button" data-window="3600" aria-pressed="false" aria-label="1 h window">1 h</button></div><button class="btn ghost" id="rtPause" type="button" aria-pressed="false">Pause</button><span class="rt-updated" id="rtUpdated" role="status">waiting for data</span></div></div><div class="rt-now" id="rtNow"><div><div class="k">Hashrate</div><div class="v"><span id="rt-hr">1.54</span><small>TH/s</small></div></div><div><div class="k">Power</div><div class="v"><span id="rt-p">25.8</span><small>W</small></div></div><div><div class="k">Efficiency</div><div class="v"><span id="rt-j">16.78</span><small>J/TH</small></div></div><div><div class="k">ASIC temperature</div><div class="v"><span id="rt-temp">34.4</span><small>&deg;C</small></div></div><div><div class="k">VR temperature</div><div class="v"><span id="rt-vr">64.0</span><small>&deg;C</small></div></div><div><div class="k">Fan speed</div><div class="v"><span id="rt-fan">2,123 / —</span><small>rpm</small></div></div></div><div class="rt-morechips" id="rtChips"><span class="chip slate">uptime <b id="rt-up" style="color:#cfe2f8">15 h 47 m</b></span><span class="chip slate">best diff <b id="rt-best" style="color:#cfe2f8">668.9 M</b></span><span class="chip slate">session best <b id="rt-sess" style="color:#cfe2f8">9.1 M</b></span><span class="chip slate">pool diff <b id="rt-pdiff" style="color:#cfe2f8">3.6 k</b></span><span class="chip slate">shares <b id="rt-shares" style="color:#cfe2f8">6,571 / 17</b></span><span class="chip slate">pool ping <b id="rt-ping" style="color:#cfe2f8">—</b></span><span class="chip slate">Wi-Fi <b id="rt-wifi" style="color:#cfe2f8">-54 dBm</b></span><span class="chip slate">input <b id="rt-in" style="color:#cfe2f8">5.05 V / 17.28 A</b></span></div><div class="rt-grid" id="rtMain"><div class="rt-chart" data-id="hashrate"><div class="rt-chart-head"><span class="rt-chart-label">Hashrate</span><span class="rt-chart-val"><b>1.54</b><small>TH/s</small></span></div><div class="rt-cv" style="height:112px"><svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#22d3ee" stroke-width="1.6" stroke-opacity=".85" points="4.0 71.8 10.1 72.0 16.2 71.2 22.2 69.8 28.3 68.5 34.4 67.6 40.5 67.1 46.6 66.9 52.7 66.4 58.8 65.2 64.8 62.9 70.9 59.5 77.0 55.2 83.1 50.6 89.2 46.4 95.2 43.2 101.3 41.3 107.4 40.8 113.5 41.3 119.6 42.3 125.7 43.3 131.8 43.9 137.8 44.0 143.9 43.9 150.0 44.1 156.1 45.1 162.2 47.3 168.2 50.6 174.3 54.9 180.4 59.5 186.5 63.9 192.6 67.3 198.7 69.4 204.8 70.2 210.8 70.1 216.9 69.4 223.0 68.8 229.1 68.5 235.2 68.7 241.2 69.1 247.3 69.1 253.4 68.4 259.5 66.5 265.6 63.3 271.7 59.1 277.8 54.4 283.8 50.0 289.9 46.4 296.0 44.0"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#22d3ee"></i>live 1.54</span><span><i style="--c:#22d3ee"></i>10 m 1.49</span></span></div></div><div class="rt-chart" data-id="power"><div class="rt-chart-head"><span class="rt-chart-label">Power</span><span class="rt-chart-val"><b>25.8</b><small>W</small></span></div><div class="rt-cv" style="height:112px"><svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#34d399" stroke-width="1.6" stroke-opacity=".85" points="4.0 44.9 10.1 42.2 16.2 39.2 22.2 36.6 28.3 35.1 34.4 34.9 40.5 36.5 46.6 39.5 52.7 43.4 58.8 47.7 64.8 51.7 70.9 55.0 77.0 57.5 83.1 59.3 89.2 61.0 95.2 63.0 101.3 65.5 107.4 68.6 113.5 71.9 119.6 74.9 125.7 76.9 131.8 77.4 137.8 76.3 143.9 73.8 150.0 70.1 156.1 66.1 162.2 62.3 168.2 59.2 174.3 56.8 180.4 54.9 186.5 53.1 192.6 51.0 198.7 48.3 204.8 44.9 210.8 41.3 216.9 37.9 223.0 35.5 229.1 34.5 235.2 35.1 241.2 37.3 247.3 40.5 253.4 44.2 259.5 47.8 265.6 50.7 271.7 53.0 277.8 54.9 283.8 56.6 289.9 58.9 296.0 61.8"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#34d399"></i>live 25.8</span><span><i style="--c:#34d399"></i>cap 40</span></span></div></div><div class="rt-chart" data-id="efficiency"><div class="rt-chart-head"><span class="rt-chart-label">Efficiency</span><span class="rt-chart-val"><b>16.78</b><small>J/TH</small></span></div><div class="rt-cv" style="height:112px"><svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#a78bfa" stroke-width="1.6" stroke-opacity=".85" points="4.0 69.2 10.1 70.9 16.2 71.3 22.2 70.7 28.3 69.7 34.4 68.7 40.5 68.1 46.6 67.9 52.7 67.9 58.8 67.6 64.8 66.5 70.9 64.3 77.0 60.9 83.1 56.6 89.2 51.9 95.2 47.6 101.3 44.3 107.4 42.3 113.5 41.6 119.6 41.9 125.7 42.6 131.8 43.3 137.8 43.5 143.9 43.4 150.0 43.1 156.1 43.1 162.2 43.9 168.2 45.9 174.3 49.2 180.4 53.5 186.5 58.1 192.6 62.5 198.7 66.0 204.8 68.3 210.8 69.3 216.9 69.3 223.0 68.9 229.1 68.6 235.2 68.6 241.2 69.1 247.3 69.8 253.4 70.1 259.5 69.5 265.6 67.7 271.7 64.6 277.8 60.4 283.8 55.8 289.9 51.4 296.0 47.7"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#a78bfa"></i>live 16.78</span></span></div></div><div class="rt-chart" data-id="temp"><div class="rt-chart-head"><span class="rt-chart-label">ASIC temperature</span><span class="rt-chart-val"><b>34.1</b><small>°C</small></span></div><div class="rt-cv" style="height:112px"><svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#fbbf24" stroke-width="1.6" stroke-opacity=".85" points="4.0 48.6 10.1 46.1 16.2 43.1 22.2 39.8 28.3 36.9 34.4 35.0 40.5 34.6 46.6 35.9 52.7 38.6 58.8 42.3 64.8 46.4 70.9 50.2 77.0 53.3 83.1 55.7 89.2 57.5 95.2 59.3 101.3 61.4 107.4 64.1 113.5 67.5 119.6 71.1 125.7 74.4 131.8 76.7 137.8 77.6 143.9 76.7 150.0 74.4 156.1 71.1 162.2 67.3 168.2 63.8 174.3 60.8 180.4 58.6 186.5 56.7 192.6 54.9 198.7 52.7 204.8 49.8 210.8 46.2 216.9 42.3 223.0 38.6 229.1 35.9 235.2 34.6 241.2 34.9 247.3 36.8 253.4 39.8 259.5 43.2 265.6 46.4 271.7 49.2 277.8 51.3 283.8 53.0 289.9 54.8 296.0 57.1"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#fbbf24"></i>live 34.1</span></span></div></div><div class="rt-chart" data-id="vr"><div class="rt-chart-head"><span class="rt-chart-label">VR temperature</span><span class="rt-chart-val"><b>64.0</b><small>°C</small></span></div><div class="rt-cv" style="height:112px"><svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#fb7185" stroke-width="1.6" stroke-opacity=".85" points="4.0 64.8 10.1 68.1 16.2 70.0 22.2 70.6 28.3 70.2 34.4 69.4 40.5 68.7 46.6 68.4 52.7 68.5 58.8 68.8 64.8 68.7 70.9 67.8 77.0 65.7 83.1 62.3 89.2 58.0 95.2 53.3 101.3 49.0 107.4 45.6 113.5 43.4 119.6 42.5 125.7 42.6 131.8 43.0 137.8 43.4 143.9 43.4 150.0 42.9 156.1 42.3 162.2 42.1 168.2 42.7 174.3 44.7 180.4 47.9 186.5 52.1 192.6 56.7 198.7 61.1 204.8 64.7 210.8 67.0 216.9 68.2 223.0 68.4 229.1 68.3 235.2 68.2 241.2 68.6 247.3 69.4 253.4 70.4 259.5 70.9 265.6 70.5 271.7 68.9 277.8 65.9 283.8 61.8 289.9 57.2 296.0 52.8"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#fb7185"></i>live 64.0</span></span></div></div><div class="rt-chart" data-id="fan"><div class="rt-chart-head"><span class="rt-chart-label">Fan speed</span><span class="rt-chart-val"><b>3,076</b><small>rpm</small></span></div><div class="rt-cv" style="height:112px"><svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#22d3ee" stroke-width="1.6" stroke-opacity=".85" points="4.0 52.3 10.1 50.2 16.2 47.4 22.2 44.1 28.3 40.5 34.4 37.4 40.5 35.2 46.6 34.5 52.7 35.4 58.8 37.9 64.8 41.3 70.9 45.1 77.0 48.7 83.1 51.6 89.2 53.9 95.2 55.7 101.3 57.5 107.4 59.8 113.5 62.7 119.6 66.3 125.7 70.2 131.8 73.7 137.8 76.3 143.9 77.5 150.0 77.0 156.1 75.0 162.2 71.9 168.2 68.4 174.3 65.1 180.4 62.4 186.5 60.3 192.6 58.5 198.7 56.7 204.8 54.4 210.8 51.3 216.9 47.5 223.0 43.4 229.1 39.4 235.2 36.4 241.2 34.8 247.3 34.9 253.4 36.5 259.5 39.1 265.6 42.2 271.7 45.2 277.8 47.7 283.8 49.6 289.9 51.3 296.0 53.0"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#22d3ee"></i>live 3,076</span></span></div></div></div><div class="rt-subhead">More live signals</div><div class="rt-grid small" id="rtMore"><div class="rt-chart" data-id="errors"><div class="rt-chart-head"><span class="rt-chart-label">Hardware errors</span><span class="rt-chart-val"><b>1.96</b><small>%</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#fb7185" stroke-width="1.6" stroke-opacity=".85" points="4.0 42.6 10.1 46.1 16.2 48.7 22.2 50.1 28.3 50.4 34.4 49.8 40.5 49.0 46.6 48.5 52.7 48.5 58.8 49.1 64.8 49.9 70.9 50.4 77.0 50.2 83.1 48.8 89.2 46.2 95.2 42.7 101.3 38.8 107.4 35.2 113.5 32.5 119.6 31.0 125.7 30.5 131.8 30.9 137.8 31.4 143.9 31.7 150.0 31.5 156.1 30.7 162.2 29.6 168.2 28.8 174.3 28.8 180.4 30.0 186.5 32.5 192.6 35.9 198.7 39.7 204.8 43.3 210.8 46.2 216.9 47.8 223.0 48.5 229.1 48.3 235.2 48.0 241.2 47.9 247.3 48.4 253.4 49.4 259.5 50.7 265.6 51.8 271.7 52.0 277.8 51.0 283.8 48.8 289.9 45.5 296.0 41.7"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#fb7185"></i>live 1.96</span><span><i style="--c:#fb7185"></i>guard 2</span></span></div></div><div class="rt-chart" data-id="freq"><div class="rt-chart-head"><span class="rt-chart-label">Frequency</span><span class="rt-chart-val"><b>725</b><small>MHz</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-opacity=".85" points="4.0 39.9 10.1 38.9 16.2 37.4 22.2 35.1 28.3 32.1 34.4 28.8 40.5 25.7 46.6 23.5 52.7 22.6 58.8 23.3 64.8 25.2 70.9 28.1 77.0 31.1 83.1 33.9 89.2 36.0 95.2 37.4 101.3 38.3 107.4 39.4 113.5 41.0 119.6 43.4 125.7 46.5 131.8 50.0 137.8 53.4 143.9 55.9 150.0 57.2 156.1 56.9 162.2 55.3 168.2 52.7 174.3 49.9 180.4 47.4 186.5 45.5 192.6 44.3 198.7 43.4 204.8 42.3 210.8 40.7 216.9 38.3 223.0 35.0 229.1 31.3 235.2 27.6 241.2 24.8 247.3 23.2 253.4 23.2 259.5 24.5 265.6 26.6 271.7 29.2 277.8 31.4 283.8 33.1 289.9 34.2 296.0 35.0"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#38bdf8"></i>set 725</span><span><i style="--c:#38bdf8"></i>actual 725</span></span></div></div><div class="rt-chart" data-id="volt"><div class="rt-chart-head"><span class="rt-chart-label">Core voltage</span><span class="rt-chart-val"><b>1,210</b><small>mV</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#c084fc" stroke-width="1.6" stroke-opacity=".85" points="4.0 37.7 10.1 41.6 16.2 45.1 22.2 47.8 28.3 49.3 34.4 49.6 40.5 49.2 46.6 48.6 52.7 48.3 58.8 48.5 64.8 49.4 70.9 50.4 77.0 51.1 83.1 51.0 89.2 49.7 95.2 47.2 101.3 43.7 107.4 39.8 113.5 36.3 119.6 33.5 125.7 31.9 131.8 31.4 137.8 31.6 143.9 32.0 150.0 32.0 156.1 31.6 162.2 30.5 168.2 29.2 174.3 28.2 180.4 28.1 186.5 29.2 192.6 31.6 198.7 34.9 204.8 38.7 210.8 42.3 216.9 45.1 223.0 46.8 229.1 47.5 235.2 47.5 241.2 47.3 247.3 47.4 253.4 48.2 259.5 49.5 265.6 51.0 271.7 52.2 277.8 52.6 283.8 51.8 289.9 49.6 296.0 46.4"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#c084fc"></i>set 1,210</span><span><i style="--c:#c084fc"></i>actual 1,203</span></span></div></div><div class="rt-chart" data-id="inputv"><div class="rt-chart-head"><span class="rt-chart-label">Input voltage</span><span class="rt-chart-val"><b>5.04</b><small>V</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#34d399" stroke-width="1.6" stroke-opacity=".85" points="4.0 42.3 10.1 41.4 16.2 40.3 22.2 38.7 28.3 36.3 34.4 33.1 40.5 29.6 46.6 26.3 52.7 23.9 58.8 22.8 64.8 23.2 70.9 24.9 77.0 27.5 83.1 30.4 89.2 32.9 95.2 34.8 101.3 36.0 107.4 36.9 113.5 38.0 119.6 39.6 125.7 42.1 131.8 45.4 137.8 49.1 143.9 52.7 150.0 55.4 156.1 56.9 162.2 56.8 168.2 55.4 174.3 53.1 180.4 50.6 186.5 48.3 192.6 46.6 198.7 45.5 204.8 44.7 210.8 43.7 216.9 42.1 223.0 39.6 229.1 36.2 235.2 32.3 241.2 28.5 247.3 25.5 253.4 23.7 259.5 23.4 265.6 24.5 271.7 26.4 277.8 28.7 283.8 30.7 289.9 32.1 296.0 33.0"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#34d399"></i>live 5.04</span></span></div></div><div class="rt-chart" data-id="inputa"><div class="rt-chart-head"><span class="rt-chart-label">Input current</span><span class="rt-chart-val"><b>17.28</b><small>A</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#fbbf24" stroke-width="1.6" stroke-opacity=".85" points="4.0 33.2 10.1 36.7 16.2 40.6 22.2 44.1 28.3 46.8 34.4 48.3 40.5 48.8 46.6 48.5 52.7 48.1 58.8 48.0 64.8 48.5 70.9 49.6 77.0 50.8 83.1 51.7 89.2 51.7 95.2 50.6 101.3 48.1 107.4 44.7 113.5 40.9 119.6 37.3 125.7 34.6 131.8 32.9 137.8 32.3 143.9 32.4 150.0 32.6 156.1 32.4 162.2 31.7 168.2 30.4 174.3 28.9 180.4 27.8 186.5 27.5 192.6 28.5 198.7 30.7 204.8 34.0 210.8 37.7 216.9 41.3 223.0 44.1 229.1 45.8 235.2 46.5 241.2 46.6 247.3 46.6 253.4 46.9 259.5 47.9 265.6 49.4 271.7 51.1 277.8 52.6 283.8 53.1 289.9 52.4 296.0 50.3"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#fbbf24"></i>live 17.28</span></span></div></div><div class="rt-chart" data-id="wifi"><div class="rt-chart-head"><span class="rt-chart-label">Wi-Fi signal</span><span class="rt-chart-val"><b>-54</b><small>dBm</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#22d3ee" stroke-width="1.6" stroke-opacity=".85" points="4.0 44.9 10.1 43.7 16.2 42.8 22.2 41.7 28.3 40.0 34.4 37.5 40.5 34.2 46.6 30.5 52.7 27.0 58.8 24.3 64.8 23.0 70.9 23.2 77.0 24.7 83.1 27.1 89.2 29.7 95.2 32.0 101.3 33.7 107.4 34.7 113.5 35.6 119.6 36.6 125.7 38.2 131.8 40.8 137.8 44.3 143.9 48.2 150.0 51.9 156.1 54.8 162.2 56.5 168.2 56.6 174.3 55.4 180.4 53.4 186.5 51.1 192.6 49.1 198.7 47.6 204.8 46.7 210.8 46.1 216.9 45.1 223.0 43.5 229.1 40.9 235.2 37.4 241.2 33.4 247.3 29.4 253.4 26.2 259.5 24.3 265.6 23.8 271.7 24.6 277.8 26.3 283.8 28.3 289.9 30.0 296.0 31.2"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#22d3ee"></i>live -54</span></span></div></div><div class="rt-chart" data-id="ping"><div class="rt-chart-head"><span class="rt-chart-label">Pool ping</span><span class="rt-chart-val"><b>—</b><small>ms</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-opacity=".85" points="4.0 29.7 10.1 32.3 16.2 35.7 22.2 39.6 28.3 43.1 34.4 45.8 40.5 47.3 46.6 47.9 52.7 47.8 58.8 47.5 64.8 47.7 70.9 48.4 77.0 49.7 83.1 51.1 89.2 52.2 95.2 52.4 101.3 51.3 107.4 48.9 113.5 45.6 119.6 41.8 125.7 38.3 131.8 35.6 137.8 34.0 143.9 33.3 150.0 33.2 156.1 33.3 162.2 32.9 168.2 32.0 174.3 30.5 180.4 28.8 186.5 27.4 192.6 27.0 198.7 27.8 204.8 30.0 210.8 33.1 216.9 36.8 223.0 40.3 229.1 43.0 235.2 44.7 241.2 45.5 247.3 45.7 253.4 45.8 259.5 46.3 265.6 47.5 271.7 49.2 277.8 51.2 283.8 52.8 289.9 53.5 296.0 53.0"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#94a3b8"></i>live —</span></span></div></div><div class="rt-chart" data-id="shares"><div class="rt-chart-head"><span class="rt-chart-label">Share rate</span><span class="rt-chart-val"><b>6,571 / 17</b><small>acc / rej</small></span></div><div class="rt-cv" style="height:80px"><svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="#34d399" stroke-width="1.6" stroke-opacity=".85" points="4.0 47.7 10.1 46.1 16.2 45.0 22.2 44.2 28.3 43.1 34.4 41.4 40.5 38.7 46.6 35.3 52.7 31.4 58.8 27.7 64.8 24.9 70.9 23.4 77.0 23.4 83.1 24.7 89.2 26.8 95.2 29.1 101.3 31.2 107.4 32.6 113.5 33.5 119.6 34.2 125.7 35.2 131.8 36.9 137.8 39.5 143.9 43.1 150.0 47.1 156.1 51.0 162.2 54.1 168.2 55.9 174.3 56.3 180.4 55.3 186.5 53.6 192.6 51.5 198.7 49.8 204.8 48.6 210.8 47.9 216.9 47.3 223.0 46.5 229.1 44.9 235.2 42.2 241.2 38.7 247.3 34.5 253.4 30.4 259.5 27.1 265.6 25.0 271.7 24.3 277.8 24.9 283.8 26.3 289.9 28.0 296.0 29.5"></polyline></svg></div><div class="rt-chart-foot"><span class="rt-chart-legend"><span><i style="--c:#34d399"></i>accepted 6,571</span><span><i style="--c:#34d399"></i>rejected 17</span></span></div></div></div><div class="rt-foot"><b>What is plotted:</b> hashrate (live + 10 m average, with 1 m / 1 h / 1 d in the legend), power against the declared cap, efficiency J/TH, ASIC temperature and VR temperature against their guards, both fans, hardware error rate, frequency, core voltage (set + actual), input voltage, input current, Wi-Fi signal, pool ping, share rate.<br><b>Guards:</b> 75 &deg;C ASIC &middot; 87 &deg;C VR &middot; 2 % errors &middot; 40 W declared cap.<br>Every line is drawn from a real firmware field; a missing field stays empty rather than showing a guessed value. History is buffered in this browser tab, so the graphs start empty after a reload and fill in from the live polls.</div></section>
+  <div class="card logcard" id="minerLogCard" data-log-supported="1" data-log-url="ws://192.168.0.131:80/api/ws" data-ip="192.168.0.131"><div class="card-head"><div><div class="card-title">Miner Logs</div><div class="card-sub">live firmware stream from <code>ws://192.168.0.131:80/api/ws</code></div></div><div class="chips"><span id="minerLogState" class="chip slate">connecting</span><span id="minerLogCount" class="chip slate">0 lines</span></div></div><pre class="log minerlog" id="minerLog" aria-live="polite">connecting to the firmware log stream…</pre><div class="card-foot" id="minerLogFoot">Lines appear here only when the firmware sends them. Reconnecting is automatic; the buffer is cleared when the console restarts.</div></div>
+  <section class="phonecard" aria-label="Open this miner on your phone"><div class="pc-qr"><svg class="pc-qr-svg" viewBox="0 0 33 33" role="img" aria-label="QR code for http://192.168.0.216:8765/miner/192.168.0.131" shape-rendering="crispEdges"><rect width="33" height="33" fill="#fff"></rect><path d="M2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM7 2h1v1h-1zM8 2h1v1h-1zM10 2h1v1h-1zM11 2h1v1h-1zM12 2h1v1h-1zM13 2h1v1h-1zM15 2h1v1h-1zM18 2h1v1h-1zM19 2h1v1h-1zM22 2h1v1h-1zM24 2h1v1h-1zM25 2h1v1h-1zM26 2h1v1h-1zM27 2h1v1h-1zM28 2h1v1h-1zM29 2h1v1h-1zM30 2h1v1h-1zM2 3h1v1h-1zM8 3h1v1h-1zM13 3h1v1h-1zM14 3h1v1h-1zM15 3h1v1h-1zM16 3h1v1h-1zM19 3h1v1h-1zM21 3h1v1h-1zM22 3h1v1h-1zM24 3h1v1h-1zM30 3h1v1h-1zM2 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM8 4h1v1h-1zM11 4h1v1h-1zM13 4h1v1h-1zM15 4h1v1h-1zM16 4h1v1h-1zM21 4h1v1h-1zM24 4h1v1h-1zM26 4h1v1h-1zM27 4h1v1h-1zM28 4h1v1h-1zM30 4h1v1h-1zM2 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM12 5h1v1h-1zM13 5h1v1h-1zM15 5h1v1h-1zM16 5h1v1h-1zM17 5h1v1h-1zM18 5h1v1h-1zM19 5h1v1h-1zM20 5h1v1h-1zM21 5h1v1h-1zM24 5h1v1h-1zM26 5h1v1h-1zM27 5h1v1h-1zM28 5h1v1h-1zM30 5h1v1h-1zM2 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM8 6h1v1h-1zM12 6h1v1h-1zM13 6h1v1h-1zM14 6h1v1h-1zM19 6h1v1h-1zM21 6h1v1h-1zM22 6h1v1h-1zM24 6h1v1h-1zM26 6h1v1h-1zM27 6h1v1h-1zM28 6h1v1h-1zM30 6h1v1h-1zM2 7h1v1h-1zM8 7h1v1h-1zM11 7h1v1h-1zM13 7h1v1h-1zM15 7h1v1h-1zM16 7h1v1h-1zM18 7h1v1h-1zM24 7h1v1h-1zM30 7h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h1v1h-1zM16 8h1v1h-1zM18 8h1v1h-1zM20 8h1v1h-1zM22 8h1v1h-1zM24 8h1v1h-1zM25 8h1v1h-1zM26 8h1v1h-1zM27 8h1v1h-1zM28 8h1v1h-1zM29 8h1v1h-1zM30 8h1v1h-1zM10 9h1v1h-1zM11 9h1v1h-1zM14 9h1v1h-1zM15 9h1v1h-1zM16 9h1v1h-1zM17 9h1v1h-1zM20 9h1v1h-1zM22 9h1v1h-1zM2 10h1v1h-1zM3 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1zM8 10h1v1h-1zM11 10h1v1h-1zM14 10h1v1h-1zM17 10h1v1h-1zM19 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM30 10h1v1h-1zM2 11h1v1h-1zM3 11h1v1h-1zM4 11h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1zM7 11h1v1h-1zM9 11h1v1h-1zM12 11h1v1h-1zM15 11h1v1h-1zM17 11h1v1h-1zM18 11h1v1h-1zM21 11h1v1h-1zM22 11h1v1h-1zM23 11h1v1h-1zM26 11h1v1h-1zM28 11h1v1h-1zM29 11h1v1h-1zM4 12h1v1h-1zM7 12h1v1h-1zM8 12h1v1h-1zM9 12h1v1h-1zM11 12h1v1h-1zM14 12h1v1h-1zM16 12h1v1h-1zM17 12h1v1h-1zM18 12h1v1h-1zM19 12h1v1h-1zM22 12h1v1h-1zM26 12h1v1h-1zM28 12h1v1h-1zM2 13h1v1h-1zM4 13h1v1h-1zM9 13h1v1h-1zM10 13h1v1h-1zM18 13h1v1h-1zM19 13h1v1h-1zM21 13h1v1h-1zM22 13h1v1h-1zM25 13h1v1h-1zM26 13h1v1h-1zM30 13h1v1h-1zM3 14h1v1h-1zM7 14h1v1h-1zM8 14h1v1h-1zM11 14h1v1h-1zM12 14h1v1h-1zM16 14h1v1h-1zM20 14h1v1h-1zM21 14h1v1h-1zM23 14h1v1h-1zM24 14h1v1h-1zM30 14h1v1h-1zM2 15h1v1h-1zM3 15h1v1h-1zM9 15h1v1h-1zM10 15h1v1h-1zM12 15h1v1h-1zM14 15h1v1h-1zM16 15h1v1h-1zM17 15h1v1h-1zM19 15h1v1h-1zM20 15h1v1h-1zM22 15h1v1h-1zM23 15h1v1h-1zM24 15h1v1h-1zM26 15h1v1h-1zM27 15h1v1h-1zM29 15h1v1h-1zM30 15h1v1h-1zM6 16h1v1h-1zM7 16h1v1h-1zM8 16h1v1h-1zM10 16h1v1h-1zM11 16h1v1h-1zM12 16h1v1h-1zM16 16h1v1h-1zM17 16h1v1h-1zM19 16h1v1h-1zM21 16h1v1h-1zM22 16h1v1h-1zM23 16h1v1h-1zM27 16h1v1h-1zM28 16h1v1h-1zM30 16h1v1h-1zM2 17h1v1h-1zM4 17h1v1h-1zM5 17h1v1h-1zM6 17h1v1h-1zM9 17h1v1h-1zM14 17h1v1h-1zM16 17h1v1h-1zM18 17h1v1h-1zM22 17h1v1h-1zM24 17h1v1h-1zM25 17h1v1h-1zM28 17h1v1h-1zM30 17h1v1h-1zM4 18h1v1h-1zM8 18h1v1h-1zM10 18h1v1h-1zM11 18h1v1h-1zM13 18h1v1h-1zM14 18h1v1h-1zM15 18h1v1h-1zM16 18h1v1h-1zM17 18h1v1h-1zM18 18h1v1h-1zM23 18h1v1h-1zM25 18h1v1h-1zM2 19h1v1h-1zM5 19h1v1h-1zM7 19h1v1h-1zM10 19h1v1h-1zM13 19h1v1h-1zM16 19h1v1h-1zM17 19h1v1h-1zM18 19h1v1h-1zM20 19h1v1h-1zM21 19h1v1h-1zM25 19h1v1h-1zM26 19h1v1h-1zM27 19h1v1h-1zM28 19h1v1h-1zM29 19h1v1h-1zM2 20h1v1h-1zM3 20h1v1h-1zM4 20h1v1h-1zM8 20h1v1h-1zM10 20h1v1h-1zM11 20h1v1h-1zM14 20h1v1h-1zM15 20h1v1h-1zM16 20h1v1h-1zM17 20h1v1h-1zM19 20h1v1h-1zM21 20h1v1h-1zM22 20h1v1h-1zM25 20h1v1h-1zM30 20h1v1h-1zM2 21h1v1h-1zM3 21h1v1h-1zM4 21h1v1h-1zM5 21h1v1h-1zM7 21h1v1h-1zM10 21h1v1h-1zM13 21h1v1h-1zM15 21h1v1h-1zM16 21h1v1h-1zM17 21h1v1h-1zM18 21h1v1h-1zM22 21h1v1h-1zM24 21h1v1h-1zM26 21h1v1h-1zM27 21h1v1h-1zM28 21h1v1h-1zM2 22h1v1h-1zM3 22h1v1h-1zM5 22h1v1h-1zM7 22h1v1h-1zM8 22h1v1h-1zM9 22h1v1h-1zM10 22h1v1h-1zM11 22h1v1h-1zM13 22h1v1h-1zM14 22h1v1h-1zM18 22h1v1h-1zM19 22h1v1h-1zM21 22h1v1h-1zM22 22h1v1h-1zM23 22h1v1h-1zM24 22h1v1h-1zM25 22h1v1h-1zM26 22h1v1h-1zM27 22h1v1h-1zM28 22h1v1h-1zM29 22h1v1h-1zM10 23h1v1h-1zM11 23h1v1h-1zM14 23h1v1h-1zM15 23h1v1h-1zM16 23h1v1h-1zM17 23h1v1h-1zM18 23h1v1h-1zM19 23h1v1h-1zM20 23h1v1h-1zM21 23h1v1h-1zM22 23h1v1h-1zM26 23h1v1h-1zM27 23h1v1h-1zM2 24h1v1h-1zM3 24h1v1h-1zM4 24h1v1h-1zM5 24h1v1h-1zM6 24h1v1h-1zM7 24h1v1h-1zM8 24h1v1h-1zM11 24h1v1h-1zM12 24h1v1h-1zM13 24h1v1h-1zM15 24h1v1h-1zM17 24h1v1h-1zM19 24h1v1h-1zM20 24h1v1h-1zM21 24h1v1h-1zM22 24h1v1h-1zM24 24h1v1h-1zM26 24h1v1h-1zM27 24h1v1h-1zM2 25h1v1h-1zM8 25h1v1h-1zM11 25h1v1h-1zM12 25h1v1h-1zM13 25h1v1h-1zM14 25h1v1h-1zM17 25h1v1h-1zM18 25h1v1h-1zM19 25h1v1h-1zM22 25h1v1h-1zM26 25h1v1h-1zM29 25h1v1h-1zM30 25h1v1h-1zM2 26h1v1h-1zM4 26h1v1h-1zM5 26h1v1h-1zM6 26h1v1h-1zM8 26h1v1h-1zM10 26h1v1h-1zM11 26h1v1h-1zM12 26h1v1h-1zM13 26h1v1h-1zM16 26h1v1h-1zM17 26h1v1h-1zM21 26h1v1h-1zM22 26h1v1h-1zM23 26h1v1h-1zM24 26h1v1h-1zM25 26h1v1h-1zM26 26h1v1h-1zM2 27h1v1h-1zM4 27h1v1h-1zM5 27h1v1h-1zM6 27h1v1h-1zM8 27h1v1h-1zM10 27h1v1h-1zM13 27h1v1h-1zM14 27h1v1h-1zM15 27h1v1h-1zM17 27h1v1h-1zM18 27h1v1h-1zM19 27h1v1h-1zM20 27h1v1h-1zM21 27h1v1h-1zM25 27h1v1h-1zM27 27h1v1h-1zM28 27h1v1h-1zM30 27h1v1h-1zM2 28h1v1h-1zM4 28h1v1h-1zM5 28h1v1h-1zM6 28h1v1h-1zM8 28h1v1h-1zM11 28h1v1h-1zM12 28h1v1h-1zM15 28h1v1h-1zM17 28h1v1h-1zM19 28h1v1h-1zM22 28h1v1h-1zM26 28h1v1h-1zM29 28h1v1h-1zM30 28h1v1h-1zM2 29h1v1h-1zM8 29h1v1h-1zM10 29h1v1h-1zM11 29h1v1h-1zM12 29h1v1h-1zM13 29h1v1h-1zM14 29h1v1h-1zM20 29h1v1h-1zM24 29h1v1h-1zM25 29h1v1h-1zM26 29h1v1h-1zM28 29h1v1h-1zM30 29h1v1h-1zM2 30h1v1h-1zM3 30h1v1h-1zM4 30h1v1h-1zM5 30h1v1h-1zM6 30h1v1h-1zM7 30h1v1h-1zM8 30h1v1h-1zM10 30h1v1h-1zM11 30h1v1h-1zM13 30h1v1h-1zM15 30h1v1h-1zM16 30h1v1h-1zM17 30h1v1h-1zM22 30h1v1h-1zM23 30h1v1h-1zM25 30h1v1h-1zM27 30h1v1h-1z" fill="#04121f"></path></svg></div><div class="pc-main"><div class="pc-eyebrow"><span class="pc-dot"></span>Open on phone<span class="pc-ssid">same LAN</span></div><a class="pc-url" href="http://192.168.0.216:8765/miner/192.168.0.131">http://192.168.0.216:8765/miner/192.168.0.131</a><div class="pc-hint">Scan with the phone camera, or open the address on the same Wi-Fi.</div><div class="pc-actions"><button class="btn ghost pc-copy" type="button" data-copy="http://192.168.0.216:8765/miner/192.168.0.131">Copy link</button><span class="pc-copied" role="status" aria-live="polite"></span></div></div></section>
+</div>
+<div class="sample-foot">Universal Miner Sweet-Spot &middot; stats-sample.html &middot; links and live polling are disabled in this static file</div>
+</body></html>

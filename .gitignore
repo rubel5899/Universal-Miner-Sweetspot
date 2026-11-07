@@ -1,0 +1,19 @@
+# Python caches
+__pycache__/
+*.pyc
+
+# Local run data (sweep folders, saved plans) - contains private LAN addresses
+runs/
+devices/
+backups/
+samples/
+screenshots/
+network-report.html
+
+# Console output
+*.log
+
+# PyInstaller build output
+build/
+dist/
+*.spec

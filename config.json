@@ -1,0 +1,48 @@
+{
+  "safety": {
+    "max_asic_temp_c": 75,
+    "max_vr_temp_c": 87,
+    "max_error_pct": 2.0,
+    "min_hashrate_ghs": 1.0,
+    "require_hashrate": true,
+    "max_offline_points": 2,
+    "stop_on_error": false,
+    "power_policy": "record"
+  },
+  "timing": {
+    "settle_time_seconds": 60,
+    "measure_time_seconds": 180,
+    "samples_per_point": 6,
+    "guard_poll_seconds": 10,
+    "offline_grace_seconds": 60,
+    "recover_wait_seconds": 300
+  },
+  "timing_overrides": {
+    "braiinsos": {
+      "settle_time_seconds": 300,
+      "measure_time_seconds": 300
+    }
+  },
+  "plan": {
+    "mode": "grid",
+    "max_points": 0,
+    "coarse_voltage_points": 6,
+    "frequency_points": 12
+  },
+  "axeos": {
+    "frequency_floor": 525,
+    "frequency_ceiling": 1000,
+    "voltage_floor": 1100,
+    "voltage_ceiling": 1300,
+    "max_frequency_points": 0,
+    "max_voltage_points": 0,
+    "frequency_fallback": [525, 550, 575, 600, 625, 650, 675, 700, 725, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000],
+    "voltage_fallback": [1100, 1150, 1200, 1250, 1300]
+  },
+  "braiinsos": {
+    "power_floor_w": 300,
+    "power_ceiling_w": 4000,
+    "power_step_w": 100,
+    "max_power_points": 10
+  }
+}
