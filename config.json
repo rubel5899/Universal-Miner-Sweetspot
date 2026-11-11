@@ -6,8 +6,8 @@
     "min_hashrate_ghs": 1.0,
     "require_hashrate": true,
     "max_offline_points": 2,
-    "stop_on_error": false,
-    "power_policy": "record"
+    "stop_on_error": true,
+    "power_policy": "stop"
   },
   "timing": {
     "settle_time_seconds": 60,
@@ -24,8 +24,8 @@
     }
   },
   "plan": {
-    "mode": "grid",
-    "max_points": 0,
+    "mode": "auto",
+    "max_points": 24,
     "coarse_voltage_points": 6,
     "frequency_points": 12
   },
@@ -34,15 +34,16 @@
     "frequency_ceiling": 1000,
     "voltage_floor": 1100,
     "voltage_ceiling": 1300,
-    "max_frequency_points": 0,
-    "max_voltage_points": 0,
-    "frequency_fallback": [525, 550, 575, 600, 625, 650, 675, 700, 725, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000],
-    "voltage_fallback": [1100, 1150, 1200, 1250, 1300]
+    "max_frequency_points": 8,
+    "max_voltage_points": 6
   },
   "braiinsos": {
     "power_floor_w": 300,
     "power_ceiling_w": 4000,
     "power_step_w": 100,
     "max_power_points": 10
+  },
+  "support": {
+    "verified": []
   }
 }

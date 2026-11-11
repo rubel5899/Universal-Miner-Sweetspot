@@ -63,27 +63,6 @@ def _clean_values(raw: Any) -> List[float]:
     return sorted(set(values))
 
 
-def _firmware_step(values: List[float], fallback: List[float]) -> Optional[float]:
-    """The step the firmware itself uses between consecutive options.
-
-    The most common gap wins; ties go to the smallest gap.  When the firmware
-    only declares one value, the finest gap of the config fallback list is used
-    so an upward extension still has a defensible size.
-    """
-    ordered = sorted(set(values))
-    gaps = [round(b - a, 6) for a, b in zip(ordered, ordered[1:]) if b > a]
-    if not gaps:
-        ordered = sorted(set(fallback))
-        gaps = [round(b - a, 6) for a, b in zip(ordered, ordered[1:]) if b > a]
-    if not gaps:
-        return None
-    counts: Dict[float, int] = {}
-    for gap in gaps:
-        counts[gap] = counts.get(gap, 0) + 1
-    best = max(counts.values())
-    return min(gap for gap, count in counts.items() if count == best)
-
-
 def _sample(values: List[float], limit: int) -> List[float]:
     """Evenly reduce a list to `limit` entries, always keeping both ends."""
     if limit <= 0 or len(values) <= limit:
@@ -139,7 +118,19 @@ class AxeOSAdapter(BaseAdapter):
             family=self.family,
             family_label=fw.label,
             firmware=firmware,
-            model=str(self.asic.get("deviceModel") or "unknown"),
+            # Only values the firmware actually reports are used.  Nothing is
+            # inferred from a model name or a similar board.
+            manufacturer=str(
+                info.get("manufacturer") or self.asic.get("manufacturer") or "unknown"
+            ),
+            model=str(
+                self.asic.get("deviceModel")
+                or info.get("deviceModel")
+                or "unknown"
+            ),
+            hardware_revision=str(
+                info.get("boardVersion") or self.asic.get("boardVersion") or "unknown"
+            ),
             asic=asic_model,
             coin=coin,
             algorithm=algorithm,
@@ -154,12 +145,7 @@ class AxeOSAdapter(BaseAdapter):
         else:
             device.notes.append(
                 "This firmware does not declare frequencyOptions/voltageOptions; "
-                "the sweep plan falls back to config.json values."
-            )
-        if num(info.get("overclockEnabled"), 1) == 0:
-            device.notes.append(
-                "overclockEnabled = 0 in the firmware; this build still applies the "
-                "frequency/voltage it is sent, and the sweep verifies every write."
+                "the device is treated as read-only because no safe range can be established."
             )
         return device
 
@@ -175,106 +161,67 @@ class AxeOSAdapter(BaseAdapter):
         volt_floor = limits["voltage_floor"]
         volt_ceil = limits["voltage_ceiling"]
 
+        # An explicit firmware lock is final: never override it, never sweep it.
+        if "overclockEnabled" in info and num(info.get("overclockEnabled"), 1) == 0:
+            caps.refusal_reasons.append(
+                "the firmware reports overclockEnabled = 0; overclocking and all "
+                "frequency/voltage sweeps are refused."
+            )
+            caps.notes.append("Firmware overclocking is disabled; the device is read-only.")
+            self._allowed = {}
+            return caps
+
         declared_freqs = _clean_values(self.asic.get("frequencyOptions"))
         declared_volts = _clean_values(self.asic.get("voltageOptions"))
+        abs_min_v = num_or_none(self.asic.get("absMinVoltage"))
+        abs_max_v = num_or_none(self.asic.get("absMaxVoltage"))
+        abs_min_f = num_or_none(self.asic.get("absMinFrequency"))
+        abs_max_f = num_or_none(self.asic.get("absMaxFrequency"))
 
-        if declared_freqs:
-            caps.evidence.append(
-                f"firmware declared {len(declared_freqs)} frequencies "
-                f"({declared_freqs[0]:.0f}-{declared_freqs[-1]:.0f} MHz)"
-            )
-        if declared_volts:
-            caps.evidence.append(
-                f"firmware declared {len(declared_volts)} core voltages "
-                f"({declared_volts[0]:.0f}-{declared_volts[-1]:.0f} mV)"
-            )
+        def _strict(declared: List[float], label: str, unit: str,
+                    floor: float, ceiling: float,
+                    abs_min: Optional[float], abs_max: Optional[float]) -> List[float]:
+            """Declared firmware options strictly inside every declared bound.
 
-        def _candidates(declared: List[float], fallback_raw: Any, floor: float, ceiling: float,
-                        label: str, unit: str) -> List[float]:
-            """Firmware options inside the tool window, else the config fallback.
-
-            The configured floor and ceiling are hard limits for this tool:
-            a declared value outside them is dropped, so a sweep never leaves
-            the window even when the firmware would allow it.
+            Never falls back to a config list and never invents a value.  If the
+            firmware cannot say what is valid, nothing can be swept.
             """
-            values = list(declared)
-            if not values:
-                values = _clean_values(fallback_raw)
-                caps.notes.append(
-                    f"No declared {label}s; using the config fallback list."
+            if not declared:
+                caps.refusal_reasons.append(
+                    f"the firmware does not declare any {label} options, so a safe "
+                    "operating range cannot be established."
                 )
-            inside = [value for value in values if floor <= value <= ceiling]
+                return []
+            inside = [
+                value for value in declared
+                if floor <= value <= ceiling
+                and (abs_min is None or value >= abs_min)
+                and (abs_max is None or value <= abs_max)
+            ]
             if not inside:
-                inside = [value for value in _clean_values(
-                    self.cfg.get("frequency_fallback" if label == "frequency" else "voltage_fallback", [])
-                ) if floor <= value <= ceiling]
-                if inside:
-                    caps.notes.append(
-                        f"All {len(values)} firmware-declared {label} values "
-                        f"({values[0]:.0f}-{values[-1]:.0f} {unit}) are outside the tool's "
-                        f"{floor:.0f}-{ceiling:.0f} {unit} window; using the config fallback "
-                        f"list ({inside[0]:.0f}-{inside[-1]:.0f} {unit})."
-                    )
-            elif len(inside) != len(values):
-                below = sum(1 for value in values if value < floor)
-                above = sum(1 for value in values if value > ceiling)
-                parts = []
-                if below:
-                    parts.append(f"{below} below the {floor:.0f} {unit} floor")
-                if above:
-                    parts.append(f"{above} above the {ceiling:.0f} {unit} ceiling")
-                caps.notes.append(
-                    f"Dropped {len(values) - len(inside)} firmware-declared {label} value(s) "
-                    f"({', '.join(parts)})."
+                caps.refusal_reasons.append(
+                    f"none of the firmware-declared {label} values fit the safe "
+                    f"{floor:.0f}-{ceiling:.0f} {unit} window; refusing to invent values."
                 )
-            # Firmware that stops advertising below the configured ceiling (the
-            # Bitaxe Gammas stop at 625-690 MHz / 1250 mV) still accepts higher
-            # values - one is already running above its own list.  Fill the grid
-            # up to the ceiling with the firmware's own step, never downward,
-            # and never below the board's lowest declared value.
-            if inside and declared and declared[-1] < ceiling:
-                step = _firmware_step(declared, _clean_values(
-                    self.cfg.get(
-                        "frequency_fallback" if label == "frequency" else "voltage_fallback", []
-                    )
-                ))
-                if step and step > 0:
-                    grown = set(inside)
-                    generated: List[float] = []
-                    value = inside[0]
-                    guard = 0
-                    while value <= ceiling and guard < 400:
-                        point = round(value, 6)
-                        if point <= ceiling and point not in grown:
-                            grown.add(point)
-                            generated.append(point)
-                        value += step
-                        guard += 1
-                    if ceiling not in grown:
-                        grown.add(ceiling)
-                        generated.append(ceiling)
-                    inside = sorted(grown)
-                    if generated:
-                        caps.notes.append(
-                            f"Extended the {label} grid from the firmware's declared top "
-                            f"({declared[-1]:.0f} {unit}) to the {ceiling:.0f} {unit} "
-                            f"ceiling in {step:g} {unit} steps: {len(generated)} generated "
-                            "value(s). Each write is verified and the run stops if the "
-                            "firmware ignores one."
-                        )
+                return []
+            caps.evidence.append(
+                f"firmware declared {len(declared)} {label} option(s); "
+                f"{len(inside)} inside the safe window "
+                f"({inside[0]:.0f}-{inside[-1]:.0f} {unit})"
+            )
+            dropped = len(declared) - len(inside)
+            if dropped:
+                caps.notes.append(
+                    f"Dropped {dropped} firmware-declared {label} value(s) outside the "
+                    "safe window or the firmware's absolute bounds."
+                )
             return inside
 
-        freqs = _candidates(
-            declared_freqs, self.cfg.get("frequency_fallback", []),
-            freq_floor, freq_ceil, "frequency", "MHz",
-        )
-        volts = _candidates(
-            declared_volts, self.cfg.get("voltage_fallback", []),
-            volt_floor, volt_ceil, "core voltage", "mV",
-        )
-        # Make the hardware floor explicit: the configured window may reach
-        # lower than this board can actually go, and the plan must not pretend
-        # otherwise.  The sweep still starts at the board's lowest valid option.
+        freqs = _strict(declared_freqs, "frequency", "MHz", freq_floor, freq_ceil,
+                        abs_min_f, abs_max_f)
+        volts = _strict(declared_volts, "core voltage", "mV", volt_floor, volt_ceil,
+                        abs_min_v, abs_max_v)
+
         if declared_freqs and declared_freqs[0] > freq_floor:
             caps.notes.append(
                 f"The configured {freq_floor:.0f} MHz floor is below this board's "
@@ -282,30 +229,20 @@ class AxeOSAdapter(BaseAdapter):
                 "starts at the board minimum."
             )
         if declared_volts and declared_volts[0] > volt_floor:
-            abs_min = num_or_none(self.asic.get("absMinVoltage"))
             detail = f"lowest declared core voltage ({declared_volts[0]:.0f} mV)"
-            if abs_min is not None:
-                detail += f", absolute minimum {abs_min:.0f} mV"
+            if abs_min_v is not None:
+                detail += f", absolute minimum {abs_min_v:.0f} mV"
             caps.notes.append(
                 f"The configured {volt_floor:.0f} mV floor is below this board's "
                 f"{detail}; the sweep starts at the board minimum."
             )
-        if not freqs:
-            caps.notes.append("No frequency value is at or above the safety floor - nothing can be swept.")
-        if not volts:
-            caps.notes.append("No voltage value is at or above the safety floor - nothing can be swept.")
 
-        freqs = _sample(freqs, int(num(self.cfg.get("max_frequency_points"), 12)))
-        volts = _sample(volts, int(num(self.cfg.get("max_voltage_points"), 8)))
+        freqs = _sample(freqs, int(num(self.cfg.get("max_frequency_points"), 8)))
+        volts = _sample(volts, int(num(self.cfg.get("max_voltage_points"), 6)))
 
         default_freq = num_or_none(self.asic.get("defaultFrequency")) or num_or_none(info.get("frequency"))
         default_volt = num_or_none(self.asic.get("defaultVoltage")) or num_or_none(info.get("coreVoltage"))
 
-        # minimum/maximum describe the window this tool will actually visit:
-        # firmware options clipped to the configured floor and ceiling.  The
-        # live setting is checked against this window, so a stock point below
-        # 500 MHz is reported as below the safety minimum instead of "outside
-        # the firmware".
         caps.knobs = [
             Knob(
                 "frequency", "Frequency", "MHz", freqs,
@@ -320,6 +257,10 @@ class AxeOSAdapter(BaseAdapter):
                 default=default_volt,
             ),
         ]
+        self._allowed = {
+            "frequency": set(freqs),
+            "coreVoltage": set(volts),
+        }
         caps.max_power_w = num_or_none(info.get("maxPower"))
         caps.notes.append(
             f"Hard safety window: frequency {freq_floor:.0f}-{freq_ceil:.0f} MHz, "
@@ -445,10 +386,30 @@ class AxeOSAdapter(BaseAdapter):
         problem = floor_violation(point, self.settings)
         if problem:
             raise UnsupportedSetting(f"refusing unsafe point: {problem}")
+
+        info = self.info or {}
+        if "overclockEnabled" in info and num(info.get("overclockEnabled"), 1) == 0:
+            raise UnsupportedSetting(
+                "the firmware reports overclockEnabled = 0; refusing every write."
+            )
+
+        allowed = getattr(self, "_allowed", None)
+        if not allowed:
+            caps = self.capabilities()
+            if caps.refusal_reasons:
+                raise UnsupportedSetting("; ".join(caps.refusal_reasons))
+            allowed = getattr(self, "_allowed", {}) or {}
+
         payload: Dict[str, Any] = {}
         for key in ("frequency", "coreVoltage"):
             if key in point and point[key] is not None:
                 value = float(point[key])
+                permitted = allowed.get(key) or set()
+                if value not in permitted:
+                    raise UnsupportedSetting(
+                        f"refusing {key}={value:g}: it is not one of the firmware-declared "
+                        "values inside the safe window."
+                    )
                 payload[key] = int(value) if value.is_integer() else value
         if not payload:
             raise AdapterError("nothing to apply for this point")
@@ -492,3 +453,45 @@ class AxeOSAdapter(BaseAdapter):
         if num(info.get("hashRate")) <= 0:
             warnings.append("hashrate is 0 - the miner has no pool work, so efficiency cannot be measured")
         return warnings
+
+    def preflight_blockers(self) -> List[str]:
+        """Hard reasons the first write must not happen.
+
+        Every required safety signal must be present before the tool touches
+        the device.  Missing telemetry is a refusal, never a warning.
+        """
+        try:
+            info = self._refresh()
+        except AdapterError as exc:
+            return [f"cannot read safety telemetry before the first write: {exc}"]
+
+        blockers: List[str] = []
+        if "overclockEnabled" in info and num(info.get("overclockEnabled"), 1) == 0:
+            blockers.append(
+                "the firmware reports overclockEnabled = 0; overclocking is refused."
+            )
+        required = {
+            "temp": "ASIC temperature",
+            "power": "power draw",
+            "hashRate": "hashrate",
+            "maxPower": "the firmware's maximum power",
+            "frequency": "the current frequency",
+            "coreVoltage": "the current core voltage",
+        }
+        for key, label in required.items():
+            if info.get(key) in (None, ""):
+                blockers.append(
+                    f"{label} is not reported; refusing to test until safety telemetry is available."
+                )
+            elif key != "maxPower" and num_or_none(info.get(key)) is None:
+                blockers.append(f"{label} is not a usable number; refusing to test.")
+        temp = num_or_none(info.get("temp"))
+        if temp is not None and temp <= 0:
+            blockers.append("ASIC temperature is not a usable reading; refusing to test.")
+        if num(info.get("overheat_mode")) == 1:
+            blockers.append("device reports overheat_mode = 1")
+        if info.get("power_fault"):
+            blockers.append(f"power fault reported: {info.get('power_fault')}")
+        if info.get("hardware_fault"):
+            blockers.append(f"hardware fault reported: {info.get('hardware_fault')}")
+        return blockers

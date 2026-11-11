@@ -16,6 +16,10 @@ in-process: ``POST /start`` spawns ``sweetspot.py run`` in the background,
 without opening a console window, with the CLI's own confirmation bypassed
 only because the browser button already asked.  That process snapshots,
 guards and restores the original settings exactly as a manual run does.
+Saving a winning point is a separate action: ``POST /save`` spawns
+``sweetspot.py save`` only for a run that finished cleanly with verified
+originals, and only after the page asks again.  No run ever saves
+automatically.
 ``POST /stop`` drops a stop file that the engine checks on every point, settle
 tick and measurement sample, so the normal interrupt/restore path still runs.
 A persistent ``console.log`` per run feeds the browser's Sweet Spot run log.
@@ -534,6 +538,22 @@ def run_state(ip: str) -> Dict[str, Any]:
         status = "interrupted"
     stopping = bool(running and (active or {}).get("stop") and os.path.exists((active or {}).get("stop") or ""))
     phase = "stopping" if stopping else ("running" if running else (status or "idle"))
+    # A winning point can only be saved from a run that finished cleanly, left
+    # verified originals in place, was not interrupted, and has a recommendation.
+    try:
+        has_recommendation = bool(report_mod.recommendations(results))
+    except Exception:
+        has_recommendation = False
+    save_ready = bool(
+        not running
+        and not stale
+        and status == "finished"
+        and not str((data or {}).get("stop_reason") or "")
+        and (data or {}).get("restored") is True
+        and not (data or {}).get("restore_error")
+        and not (data or {}).get("saved_label")
+        and has_recommendation
+    )
     usable = sum(
         1 for row in results
         if row.get("verdict") == "OK"
@@ -558,6 +578,7 @@ def run_state(ip: str) -> Dict[str, Any]:
         "saved_point": (data or {}).get("saved_point"),
         "saved_label": str((data or {}).get("saved_label") or ""),
         "save_error": _short((data or {}).get("save_error"), 200),
+        "save_ready": save_ready,
         "points": len(results),
         "usable": usable,
         "report": report,
@@ -584,10 +605,10 @@ def tail_log(path: str, limit: int = 400) -> List[str]:
 def overclock_disabled(detection: Any) -> bool:
     """True when AxeOS reports ``overclockEnabled = 0``.
 
-    This is informational only: tested v2.15 firmware still applies the
-    frequency/voltage it is sent with the flag off (actualFrequency matched),
-    and the sweep verifies every write after settling, so a firmware that
-    really ignores writes aborts the run instead of producing bad data.
+    A zero flag is a firmware lock. The adapter refuses to expose writable
+    frequency/voltage knobs and refuses every write while it is set, and the
+    console uses this to block Start with an explicit reason. It is never
+    treated as an overridable hint.
     """
     info = getattr(getattr(detection, "adapter", None), "info", None) or {}
     value = info.get("overclockEnabled")
@@ -608,6 +629,18 @@ def start_block_reason(c: Dict[str, Any]) -> str:
         return "The miner is not answering, so a run cannot be started."
     if c.get("auth_required"):
         return "The firmware needs a login. Start from the CLI with --user/--password."
+    support = c.get("support") or {}
+    if support and not support.get("allowed"):
+        return ("This exact device/firmware is not verified for tuning, so it is "
+                "read-only: " + str(support.get("reason") or "no verified identity"))
+    if c.get("overclock_disabled"):
+        return ("The firmware reports overclockEnabled = 0. All frequency/voltage "
+                "sweeps are refused; firmware restrictions are never overridden.")
+    reasons = [str(item) for item in (c.get("refusal_reasons") or []) if item]
+    if reasons:
+        return reasons[0]
+    if c.get("programmable") is False:
+        return "This device did not pass the safety checks, so a run cannot be started."
     caps = c.get("caps")
     if caps is None or not getattr(caps, "writable_knobs", []):
         return "This firmware exposes no writable frequency, voltage or power knob."
@@ -645,6 +678,17 @@ def run_controls(c: Dict[str, Any], ip: str) -> str:
         report_exists = bool(report_folder(ip))
     plan = (c.get("plan") or {}).get("preview") or {}
     points = plan.get("points")
+    save_ready = bool(
+        not running
+        and report_exists
+        and str(report.get("status") or "") == "finished"
+        and not report.get("stop_reason")
+        and report.get("restored") is True
+        and not report.get("restore_error")
+        and not report.get("saved_label")
+        and report.get("recommendation")
+        and (report.get("results") or [])
+    )
     if reason:
         hint = reason
     elif running:
@@ -652,10 +696,11 @@ def run_controls(c: Dict[str, Any], ip: str) -> str:
     else:
         hint = (
             f"The CLI will test {points} planned point(s), write them one at a time, "
-            "restore the original settings, then save the most efficient point. It runs in the "
-            "background and its output appears in the Sweet Spot run log below."
+            "restore the original settings, and stop there. Saving a winner is a "
+            "separate, confirmed step. Its output appears in the Sweet Spot run log below."
             if points else
-            "The CLI writes each planned point, restores the original settings, then saves the most efficient point."
+            "The CLI writes each planned point and restores the original settings. "
+            "Saving a winner is a separate, confirmed step."
         )
         if report.get("saved_label"):
             hint = (f"Saved to the miner: {report['saved_label']} (most efficient point, confirmed). "
@@ -663,11 +708,6 @@ def run_controls(c: Dict[str, Any], ip: str) -> str:
         elif report.get("save_error"):
             hint = (f"The last run could not save its best point ({report['save_error']}); "
                     "the original settings are still in place. " + hint)
-    if not reason and c.get("overclock_disabled"):
-        hint += (
-            " The firmware reports overclockEnabled = 0, but it still applies the values:"
-            " every point is verified after it settles, and the run stops if a write is ignored."
-        )
     report_href = f'/report/{esc(ip)}'
     report_tip = (
         "Open the latest report for this miner."
@@ -687,6 +727,9 @@ def run_controls(c: Dict[str, Any], ip: str) -> str:
         '<div class="runbar-main">'
         f'<button class="btn primary" id="startBtn" type="button"{start_attr}>Start Sweet Spot</button>'
         f'<button class="btn danger" id="stopBtn" type="button"{stop_attr}>Stop</button>'
+        '<button class="btn" id="saveBtn" type="button" style="display:none"'
+        ' title="Save the winning point of the last finished run. Asks again before writing.">'
+        'Save best point</button>'
         f'<a class="{report_class}" id="reportBtn" href="{report_href}" target="_blank" rel="noopener"'
         f' title="{esc(report_tip)}">Open report</a>'
         '<span class="runstate" id="runState">checking run status\u2026</span>'
@@ -879,6 +922,12 @@ def collect(ip: str, settings: Dict[str, Any], timeout: float = 4.0,
         warnings=[_short(item, 220) for item in detection.warnings],
         summary=summary,
         firmware=summary.get("firmware") or {},
+        programmable=bool(getattr(detection, "programmable", False)),
+        support=summary.get("support") or {},
+        refusal_reasons=[
+            _short(item, 240)
+            for item in (getattr(detection, "refusal_reasons", None) or [])
+        ],
         caps=caps,
         overclock_disabled=overclock_disabled(detection),
         reading=read,
@@ -2202,8 +2251,8 @@ def plan_card(c: Dict[str, Any]) -> str:
         '<div class="card-foot">Starting this plan writes frequency and voltage to the miner. '
         "Use <b>Start Sweet Spot</b> above: it asks for confirmation, runs the CLI in the background, "
         "writes its output to the Sweet Spot run log, "
-        "and the engine restores the original setting when it finishes or you press Stop, "
-        "then saves the most efficient point on the miner.</div></div>"
+        "and the engine restores the original setting when it finishes or you press Stop. "
+        "Nothing is saved automatically: use <b>Save best point</b> afterwards and confirm again.</div></div>"
     )
 
 
@@ -2259,8 +2308,8 @@ def verification(c: Dict[str, Any], m: Dict[str, Any]) -> Dict[str, Any]:
     else:
         state = ("green", "Measured recommendation available",
                  f"The saved run produced {points} point{'s' if points != 1 else ''} and one of them passed every "
-                 "guard. When a run finishes on its own, that point is saved to the miner and its "
-                 "report opens automatically.")
+                 "guard. That point is never saved automatically: use Save best point (with its own "
+                 "confirmation) to write it to the miner.")
 
     if best is not None:
         note = (f"Best verified point: {fmt(best.get('frequency'), 0)} MHz / {fmt(best.get('coreVoltage'), 0)} mV "
@@ -2452,7 +2501,7 @@ def page(title: str, body: str, *, strip: str = "", refresh: str = "") -> str:
 <main><div class="wrap">{body}</div></main>
 <footer><div class="wrap">
   <div><b>Universal Miner Sweet-Spot</b> &middot; web console</div>
-  <div>Start runs the proven CLI in the background: snapshot, guards, restore. The page itself never writes to a miner.</div>
+  <div>Start and Save run the proven CLI in the background: snapshot, guards, restore. Saving is always a separate confirmation.</div>
 </div></footer>
 </body></html>"""
 
@@ -2471,6 +2520,7 @@ def run_script() -> str:
   var stopping = false;
   var startBtn = document.getElementById("startBtn");
   var stopBtn = document.getElementById("stopBtn");
+  var saveBtn = document.getElementById("saveBtn");
   var reportBtn = document.getElementById("reportBtn");
   var state = document.getElementById("runState");
   var hint = document.getElementById("runHint");
@@ -2509,10 +2559,18 @@ def run_script() -> str:
       : "No report exists yet. Open to see what is missing.";
   }
 
+  function updateSave(d) {
+    if (!saveBtn) return;
+    var ready = !!d.save_ready && !d.running;
+    saveBtn.style.display = ready ? "" : "none";
+    saveBtn.disabled = !ready;
+  }
+
   function paint(d) {
     var wasRunning = running;
     running = !!d.running;
     stopping = !!d.stopping;
+    updateSave(d);
     setActivity(d.activity || (running ? "running" : "waiting"), d.activity_label);
     if (running) {
       lock(startBtn, true);
@@ -2541,13 +2599,15 @@ def run_script() -> str:
       if (canStart) {
         hint.textContent = d.saved_label
           ? "Saved to the miner: " + d.saved_label + " (most efficient point, confirmed). Start again any time."
-          : "Ready. Start writes each planned point, restores the originals, then saves the most efficient one.";
+          : (d.save_ready
+              ? "The last run finished cleanly. Use Save best point to write its winner (you will be asked again)."
+              : "Ready. Start writes each planned point and restores the originals. Saving a winner is a separate step.");
       } else {
         hint.textContent = blockHint;
       }
       if (chips) chips.innerHTML = '<span class="chip slate">' + (d.stale ? "interrupted" : "idle") + '</span>';
-      // A run that finished on its own leaves the most efficient point saved on
-      // the miner; open its report once so the result is right in front of you.
+      // A run that finished on its own left the originals in place; open its
+      // report once so the result is right in front of you.
       if (wasRunning && !d.stale && !d.stop_reason && d.status === "finished" && d.report) {
         openReportOnce(d.folder || ip);
       }
@@ -2621,8 +2681,8 @@ def run_script() -> str:
       "Start a Sweet Spot sweep on " + ip + "?\n\n" +
       "This writes frequency/voltage (or power) settings to the miner, measures each point, " +
       "and restores the original values when it finishes or you press Stop.\n\n" +
-      "When it finishes on its own, the most efficient point is saved to the miner and " +
-      "its report opens automatically.\n\n" +
+      "When it finishes, the original settings stay in place and its report opens. " +
+      "Saving a winning point is a separate step that asks you again.\n\n" +
       "The run happens in the background; its output streams to the Sweet Spot run log, " +
       "while the firmware's own log stays in the Miner Logs panel."
     );
@@ -2673,6 +2733,33 @@ def run_script() -> str:
       hint.textContent = exc.message || "could not stop";
     }
     poll();
+  });
+
+  if (saveBtn) saveBtn.addEventListener("click", async function () {
+    if (running) {
+      say("bad", "run already active");
+      return;
+    }
+    var accepted = confirm(
+      "Save the winning point to " + ip + "?\n\n" +
+      "This writes the most efficient point measured by the last finished run and reads it back. " +
+      "If the write cannot be confirmed, the original settings are restored again.\n\n" +
+      "Nothing is saved automatically, and a run that stopped early can never be saved."
+    );
+    if (!accepted) return;
+    saveBtn.disabled = true;
+    say("busy", "saving...");
+    hint.textContent = "Writing the winning point and reading it back.";
+    try {
+      var data = await post("/save", { ip: ip, token: token });
+      say("ok", "saved");
+      hint.textContent = data.message || "saved and read back";
+      poll();
+    } catch (exc) {
+      saveBtn.disabled = false;
+      say("bad", "could not save");
+      hint.textContent = exc.message || "could not save";
+    }
   });
 
   if (logEl) logEl.scrollTop = logEl.scrollHeight;
@@ -4175,7 +4262,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def _post_route(self) -> None:
         path = urlsplit(self.path).path
-        if path not in ("/start", "/stop"):
+        if path not in ("/start", "/stop", "/save"):
             self._not_allowed()
             return
         if not self._same_origin():
@@ -4193,7 +4280,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {"ok": False, "message": "Use a plain IPv4 miner address."})
             return
-        status, payload = self._start(ip) if path == "/start" else self._stop(ip)
+        if path == "/start":
+            status, payload = self._start(ip)
+        elif path == "/save":
+            status, payload = self._save(ip)
+        else:
+            status, payload = self._stop(ip)
         self._json(status, payload)
 
     def _start(self, ip: str) -> Tuple[int, Dict[str, Any]]:
@@ -4298,6 +4390,57 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             "ok": True,
             "message": "Stop requested. The current step finishes, then the originals are restored.",
         }
+
+    def _save(self, ip: str) -> Tuple[int, Dict[str, Any]]:
+        """Run the separate ``save`` command after an explicit page confirmation.
+
+        Nothing here decides that a point should be saved: the button only
+        appears for a clean finished run and the page asks again before the
+        request.  The CLI re-checks the run and the live limits itself.
+        """
+        if active_run(ip):
+            return 409, {"ok": False,
+                         "message": f"A run is active for {ip}; stop it before saving."}
+        run = latest_run(ip)
+        if not run:
+            return 400, {"ok": False, "message": f"No finished run for {ip} to save."}
+        if (str(run.get("status") or "") != "finished"
+                or run.get("stop_reason")
+                or run.get("restored") is not True
+                or run.get("restore_error")):
+            return 400, {
+                "ok": False,
+                "message": "That run did not finish cleanly with the originals "
+                           "restored, so it cannot be saved.",
+            }
+        if run.get("saved_label"):
+            return 409, {"ok": False, "message": f"Already saved: {run['saved_label']}."}
+        folder = os.path.join(ROOT, str(run.get("path") or ""))
+        if not os.path.isfile(os.path.join(folder, "run.json")):
+            return 400, {"ok": False, "message": "The run folder is missing its run.json."}
+
+        launcher = ([sys.executable] if getattr(sys, "frozen", False)
+                    else [sys.executable, RUN_PY])
+        command = launcher + ["save", "--dir", folder, "--yes"]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        try:
+            done = subprocess.run(
+                command, cwd=ROOT, env=env, creationflags=flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, timeout=180,
+                text=True, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return 500, {"ok": False,
+                         "message": f"Could not run the save step: {_short(exc, 200)}"}
+        output = (done.stdout or "").strip()
+        if done.returncode != 0:
+            tail = output.splitlines()[-1] if output else f"exit code {done.returncode}"
+            return 400, {"ok": False, "message": "Not saved: " + _short(tail, 400)}
+        tail = output.splitlines()[-1] if output else "saved and read back"
+        return 200, {"ok": True, "message": _short(tail, 400)}
 
     def _live(self, *, head: bool) -> None:
         query = parse_qs(urlsplit(self.path).query)

@@ -114,7 +114,32 @@ class Sim:
         self.shares_accepted = 4200
         self.shares_rejected = 12
         self.no_work = False
+
+        # Safety-test controls.  These let the self-test prove the tool refuses
+        # to write when telemetry is missing, a fault is flagged, or the
+        # firmware locks overclocking.
+        self.overheat = False
+        self.power_fault = 0
+        self.hardware_fault = 0
+        self.omit: set = set()          # telemetry keys to leave out entirely
+        self.omit_asic: set = set()     # firmware-declared fields to leave out
+        self.abs_limits: Dict[str, float] = {}
+
+        # The settings the miner booted with.  ``restored`` is True only while
+        # every writable knob is back at those values.
+        self.original_frequency = frequency
+        self.original_voltage = voltage
+        self.original_power_target = power_target
         del start_ghs
+
+    @property
+    def restored(self) -> bool:
+        if self.power_target:
+            return abs(self.power_target - self.original_power_target) < 1e-9
+        return (
+            abs(self.frequency - self.original_frequency) < 1e-9
+            and abs(self.voltage - self.original_voltage) < 1e-9
+        )
 
     # ---------------------------------------------------------------- lifecycle
     def arm_drop(self, at: Optional[int], seconds: float) -> None:
@@ -280,10 +305,13 @@ class AxeOSHandler(BaseMinerHandler):
 
     def info(self) -> Dict[str, Any]:
         with self.server.sim.lock:
-            telemetry = self.server.sim.telemetry()
-            return {
+            sim = self.server.sim
+            telemetry = sim.telemetry()
+            payload: Dict[str, Any] = {
                 "ASICModel": "BM1370",
                 "deviceModel": "gamma",
+                "manufacturer": "Bitaxe",
+                "boardVersion": "v2.0",
                 "swarmConfig": {},
                 "frequency": telemetry["frequency"],
                 "coreVoltage": telemetry["core_voltage"],
@@ -299,20 +327,24 @@ class AxeOSHandler(BaseMinerHandler):
                 "fanrpm": telemetry["fan_rpm"],
                 "fan2rpm": 0,
                 "errorPercentage": telemetry["error_pct"],
-                "sharesAccepted": self.server.sim.shares_accepted,
-                "sharesRejected": self.server.sim.shares_rejected,
-                "overclockEnabled": 1 if self.server.sim.overclock_enabled else 0,
-                "overheat_mode": 0,
-                "power_fault": 0,
-                "hardware_fault": 0,
+                "sharesAccepted": sim.shares_accepted,
+                "sharesRejected": sim.shares_rejected,
+                "overclockEnabled": 1 if sim.overclock_enabled else 0,
+                "overheat_mode": 1 if sim.overheat else 0,
+                "power_fault": sim.power_fault,
+                "hardware_fault": sim.hardware_fault,
                 "maxPower": 40,
                 "version": "v2.15.1",
                 "axeOSVersion": "v2.15.1",
-                "uptimeSeconds": int(self.server.sim.uptime()),
+                "uptimeSeconds": int(sim.uptime()),
             }
+            for key in list(sim.omit):
+                payload.pop(key, None)
+            return payload
 
     def asic(self) -> Dict[str, Any]:
-        return {
+        sim = self.server.sim
+        payload: Dict[str, Any] = {
             "ASICModel": "BM1370",
             "deviceModel": "gamma",
             "defaultFrequency": 525,
@@ -320,6 +352,10 @@ class AxeOSHandler(BaseMinerHandler):
             "defaultVoltage": 1150,
             "voltageOptions": VOLTAGE_OPTIONS,
         }
+        payload.update(sim.abs_limits)
+        for key in list(sim.omit_asic):
+            payload.pop(key, None)
+        return payload
 
 
 class BraiinsHandler(BaseMinerHandler):
@@ -338,22 +374,30 @@ class BraiinsHandler(BaseMinerHandler):
             self._json({"major": 24, "minor": 8, "patch": 0})
         elif path == "/api/v1/miner/details":
             self._json({
-                "miner_identity": {"name": "Antminer S19j Pro", "miner_model": "S19j Pro"},
+                "miner_identity": {
+                    "name": "Antminer S19j Pro",
+                    "miner_model": "S19j Pro",
+                    "manufacturer": "Bitmain",
+                    "hardware_revision": "am2-s19jpro",
+                },
                 "platform": "am2-s19jpro",
                 "bos_version": {"major": 24, "minor": 8, "patch": 0},
                 "bosminer_uptime_s": int(sim.uptime()),
                 "psu_info": "APW12",
             })
         elif path == "/api/v1/configuration/constraints":
+            power_target = {
+                "min": {"watt": 400},
+                "max": {"watt": 3600},
+                "default": {"watt": 1200},
+                "step": {"watt": 50},
+            }
+            if "power_min" in sim.omit:
+                power_target.pop("min", None)
+            if "power_max" in sim.omit:
+                power_target.pop("max", None)
             self._json({
-                "tuner_constraints": {
-                    "power_target": {
-                        "min": {"watt": 400},
-                        "max": {"watt": 3600},
-                        "default": {"watt": 1200},
-                        "step": {"watt": 50},
-                    }
-                },
+                "tuner_constraints": {"power_target": power_target},
                 "min_frequency": {"mhz": 400},
                 "max_frequency": {"mhz": 900},
             })
@@ -366,26 +410,37 @@ class BraiinsHandler(BaseMinerHandler):
                 ]
             })
         elif path == "/api/v1/miner/stats":
+            miner_stats: Dict[str, Any] = {}
+            if "hashrate" not in sim.omit:
+                miner_stats["real_hashrate"] = {
+                    "last_1m": {"gigahash_per_second": telemetry["hashrate_ghs"]}
+                }
+                miner_stats["nominal_hashrate"] = {
+                    "gigahash_per_second": telemetry["hashrate_ghs"]
+                }
+                miner_stats["error_hashrate"] = {
+                    "megahash_per_second": telemetry["error_pct"] * telemetry["hashrate_ghs"] / 100.0
+                }
+            power_stats: Dict[str, Any] = {}
+            if "power" not in sim.omit:
+                power_stats["approximated_consumption"] = {"watt": telemetry["power_w"]}
+                power_stats["efficiency"] = {"joule_per_terahash": telemetry["j_per_th"]}
             self._json({
-                "miner_stats": {
-                    "real_hashrate": {"last_1m": {"gigahash_per_second": telemetry["hashrate_ghs"]}},
-                    "nominal_hashrate": {"gigahash_per_second": telemetry["hashrate_ghs"]},
-                    "error_hashrate": {"megahash_per_second": telemetry["error_pct"] * telemetry["hashrate_ghs"] / 100.0},
-                },
-                "power_stats": {
-                    "approximated_consumption": {"watt": telemetry["power_w"]},
-                    "efficiency": {"joule_per_terahash": telemetry["j_per_th"]},
-                },
+                "miner_stats": miner_stats,
+                "power_stats": power_stats,
                 "pool_stats": {
                     "accepted_shares": sim.shares_accepted,
                     "rejected_shares": sim.shares_rejected,
                 },
             })
         elif path == "/api/v1/cooling/state":
-            self._json({
-                "highest_temperature": {"temperature": {"degree_c": telemetry["temp_c"]}},
-                "fans": [{"rpm": telemetry["fan_rpm"]}],
-            })
+            payload: Dict[str, Any] = {}
+            if "temp" not in sim.omit:
+                payload["highest_temperature"] = {
+                    "temperature": {"degree_c": telemetry["temp_c"]}
+                }
+            payload["fans"] = [{"rpm": telemetry["fan_rpm"]}]
+            self._json(payload)
         elif path == "/api/v1/performance/mode":
             self._json({"mode": "power_target", "power_target": {"watt": sim.power_target}})
         elif path == "/api/v1/performance/tuner-state":
@@ -551,12 +606,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--auth", help="require basic auth, e.g. root:secret")
     parser.add_argument("--drop-at", type=int, help="return 503 after this many writes")
     parser.add_argument("--drop-seconds", type=float, default=5.0)
+    parser.add_argument("--overclock-disabled", action="store_true",
+                        help="report overclockEnabled = 0, like a firmware lock")
+    parser.add_argument("--omit", default="",
+                        help="comma-separated telemetry keys to leave out (e.g. temp,power)")
+    parser.add_argument("--fault", default="",
+                        help="comma-separated faults to flag: overheat,power,hardware")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
 
     sim = Sim(args.frequency, args.voltage,
               args.power_target if args.mode == "braiinsos" else 0.0)
     sim.arm_drop(args.drop_at, args.drop_seconds)
+    sim.overclock_enabled = not args.overclock_disabled
+    sim.omit = {item.strip() for item in args.omit.split(",") if item.strip()}
+    faults = {item.strip() for item in args.fault.split(",") if item.strip()}
+    sim.overheat = "overheat" in faults
+    sim.power_fault = 1 if "power" in faults else 0
+    sim.hardware_fault = 1 if "hardware" in faults else 0
 
     if args.mode == "cgminer":
         server, _ = start_cgminer(args.host, args.port, args.verbose)

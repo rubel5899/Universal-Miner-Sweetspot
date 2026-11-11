@@ -19,6 +19,7 @@ from html import unescape
 from typing import Any, Dict, List, Optional
 
 from . import fingerprints
+from . import support as support_mod
 from .adapters import HTTP_ADAPTERS, axeos, braiinsos, cgminer
 from .adapters.base import AdapterError, AuthRequired, BaseAdapter
 from .http import Http, HttpError, TransportError, probe_tcp, tcp_banner
@@ -39,16 +40,29 @@ class Detection:
     classification: Dict[str, Any] = field(default_factory=dict)
     adapter: Optional[BaseAdapter] = None
     capabilities: Optional[Capabilities] = None
+    support: Optional[support_mod.SupportVerdict] = None
     http: Optional[Http] = None
     confidence: str = "none"
     auth_required: bool = False
     error: str = ""
     warnings: List[str] = field(default_factory=list)
+    preflight_blockers: List[str] = field(default_factory=list)
     attempts: List[str] = field(default_factory=list)
 
     @property
     def identified(self) -> bool:
         return self.info.family != "unknown"
+
+    @property
+    def refusal_reasons(self) -> List[str]:
+        """Every hard reason this device must not be written to."""
+        reasons: List[str] = []
+        if self.capabilities is not None:
+            reasons.extend(self.capabilities.refusal_reasons)
+        reasons.extend(self.preflight_blockers)
+        if self.support is not None and not self.support.allowed:
+            reasons.append("support policy: " + self.support.reason)
+        return reasons
 
     @property
     def programmable(self) -> bool:
@@ -57,6 +71,9 @@ class Detection:
             and self.capabilities is not None
             and self.capabilities.writable
             and not self.auth_required
+            and self.support is not None
+            and self.support.allowed
+            and not self.refusal_reasons
         )
 
     @property
@@ -384,6 +401,18 @@ def detect(
                 host, verdict["family"], evidence=detection.http_evidence, reasons=verdict["reasons"]
             )
 
+    # Fail-closed support policy.  The complete identity must be explicitly
+    # verified before anything may be written; unknown hardware and firmware
+    # stay read-only.  A policy failure must never open the write path.
+    try:
+        detection.support = support_mod.evaluate(detection.info, settings or {})
+    except Exception as exc:  # pragma: no cover - defensive
+        detection.support = support_mod.SupportVerdict(
+            allowed=False,
+            known=False,
+            reason=f"support policy could not be evaluated: {type(exc).__name__}: {exc}",
+        )
+
     if detection.info.family != "unknown":
         detection.info.ip = host
         detection.info.writable = detection.programmable
@@ -402,14 +431,30 @@ def detect(
         else:
             detection.error = "no usable interface found"
 
-    # Read-only sanity checks (never writes).
+    # Read-only sanity checks (never writes).  Any blocker here prevents the
+    # first write; warnings stay advisory.
     if preflight and detection.adapter is not None and not detection.auth_required:
+        try:
+            blockers = detection.adapter.preflight_blockers()
+            if blockers:
+                detection.preflight_blockers.extend(blockers)
+        except AdapterError as exc:
+            detection.preflight_blockers.append(str(exc))
+        except Exception as exc:
+            detection.preflight_blockers.append(
+                f"could not complete the safety preflight: {type(exc).__name__}: {exc}"
+            )
         try:
             detection.warnings.extend(detection.adapter.preflight())
         except AdapterError as exc:
             detection.warnings.append(str(exc))
         except Exception as exc:
             detection.warnings.append(f"preflight failed: {type(exc).__name__}: {exc}")
+
+    # Recompute after preflight: a blocker discovered here must also mark the
+    # DeviceInfo read-only, not just the Detection.
+    if detection.info.family != "unknown":
+        detection.info.writable = detection.programmable
 
     return detection
 
@@ -428,7 +473,9 @@ def detection_summary(detection: Detection) -> Dict[str, Any]:
             "family": info.family,
             "label": info.family_label,
             "version": info.firmware,
+            "manufacturer": info.manufacturer,
             "model": info.model,
+            "hardware_revision": info.hardware_revision,
             "asic": info.asic,
             "coin": info.coin,
             "algorithm": info.algorithm,
@@ -441,10 +488,19 @@ def detection_summary(detection: Detection) -> Dict[str, Any]:
             "evidence": info.evidence,
             "notes": info.notes,
         },
+        "support": None
+        if detection.support is None
+        else {
+            "allowed": detection.support.allowed,
+            "known": detection.support.known,
+            "reason": detection.support.reason,
+        },
+        "refusal_reasons": detection.refusal_reasons,
         "access": {
             "auth_required": detection.auth_required,
             "writable": detection.programmable,
             "warnings": detection.warnings,
+            "preflight_blockers": detection.preflight_blockers,
         },
         "capabilities": None
         if capabilities is None

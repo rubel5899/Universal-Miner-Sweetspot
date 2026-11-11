@@ -25,7 +25,7 @@ from .. import fingerprints
 from ..http import Http, HttpError, TransportError
 from ..model import Capabilities, DeviceInfo, Knob, Reading
 from ..util import log, num, num_or_none
-from .base import AdapterError, AuthRequired, BaseAdapter
+from .base import AdapterError, AuthRequired, BaseAdapter, UnsupportedSetting
 
 VERSION_PATH = "/api/v1/version/"
 DETAILS_PATH = "/api/v1/miner/details"
@@ -95,13 +95,20 @@ class BraiinsOSAdapter(BaseAdapter):
         fw = fingerprints.describe(self.family)
         details = self._details_cached()
         identity = details.get("miner_identity") or {}
-        name = str(identity.get("name") or identity.get("miner_model") or "Antminer")
+        name = str(identity.get("name") or identity.get("miner_model") or "unknown")
         version = details.get("bos_version") or self.version or {}
-        try:
-            firmware = "v{}.{}.{}".format(
-                int(version.get("major", 0)), int(version.get("minor", 0)), int(version.get("patch", 0))
-            )
-        except (TypeError, ValueError):
+        if isinstance(version, dict) and any(
+            version.get(key) is not None for key in ("major", "minor", "patch")
+        ):
+            try:
+                firmware = "v{}.{}.{}".format(
+                    int(version.get("major", 0)),
+                    int(version.get("minor", 0)),
+                    int(version.get("patch", 0)),
+                )
+            except (TypeError, ValueError):
+                firmware = "unknown"
+        else:
             firmware = "unknown"
 
         device = DeviceInfo(
@@ -109,7 +116,20 @@ class BraiinsOSAdapter(BaseAdapter):
             family=self.family,
             family_label=fw.label,
             firmware=firmware,
+            # Only reported values are used; an unknown manufacturer or board
+            # revision keeps the device read-only under the support policy.
+            manufacturer=str(
+                identity.get("manufacturer")
+                or identity.get("vendor")
+                or details.get("manufacturer")
+                or "unknown"
+            ),
             model=name,
+            hardware_revision=str(
+                identity.get("hardware_revision")
+                or details.get("platform")
+                or "unknown"
+            ),
             asic="unknown",
             coin="Bitcoin",
             algorithm="SHA-256",
@@ -139,11 +159,19 @@ class BraiinsOSAdapter(BaseAdapter):
         declared_max = num_or_none(((power_constraints.get("max") or {}) or {}).get("watt"))
         declared_default = num_or_none(((power_constraints.get("default") or {}) or {}).get("watt"))
 
-        if declared_min is not None and declared_max is not None:
-            caps.evidence.append(
-                f"firmware declared power target range {declared_min:.0f}-{declared_max:.0f} W "
-                f"(default {declared_default or 'n/a'})"
+        if declared_min is None or declared_max is None or declared_max <= declared_min:
+            caps.refusal_reasons.append(
+                "the firmware does not declare a valid power-target range (min/max), "
+                "so a safe operating range cannot be established."
             )
+            caps.notes.append("No power target can be established; the device is read-only.")
+            self._power_bounds = None
+            return caps
+
+        caps.evidence.append(
+            f"firmware declared power target range {declared_min:.0f}-{declared_max:.0f} W "
+            f"(default {declared_default or 'n/a'})"
+        )
 
         profile = self._get(PROFILE_PATH) or {}
         points = profile.get("points") if isinstance(profile, dict) else None
@@ -159,27 +187,39 @@ class BraiinsOSAdapter(BaseAdapter):
         if watts:
             caps.evidence.append(f"efficiency profile contains {len(watts)} tuned power points")
 
+        # Keep only targets the firmware itself declares as valid.
+        watts = [value for value in watts if declared_min <= value <= declared_max]
         if len(watts) < 2:
-            low = declared_min if declared_min is not None else num(self.cfg.get("power_floor_w"), 500)
-            high = declared_max if declared_max is not None else num(self.cfg.get("power_ceiling_w"), 3500)
-            step = num(self.cfg.get("power_step_w"), 100) or 100
-            generated = []
-            value = low
-            while value <= high:
-                generated.append(value)
+            declared_step = num_or_none(((power_constraints.get("step") or {}) or {}).get("watt"))
+            step = declared_step if declared_step and declared_step > 0 else (declared_max - declared_min) / 9.0
+            generated: List[float] = []
+            value = declared_min
+            guard = 0
+            while value <= declared_max + 1e-9 and guard < 64:
+                generated.append(round(value, 6))
                 value += step
-            watts = generated
+                guard += 1
+            if declared_max not in generated:
+                generated.append(declared_max)
+            watts = sorted({value for value in generated if declared_min <= value <= declared_max})
             caps.notes.append(
-                "The tuner has no efficiency profile yet; power targets were generated from the "
-                "firmware's min/max constraint."
+                "The tuner has no efficiency profile yet; power targets were generated "
+                "inside the firmware's own declared min/max range."
             )
 
         floor = num(self.cfg.get("power_floor_w"), 0)
-        ceiling = num(self.cfg.get("power_ceiling_w"), 4000)
+        ceiling = num(self.cfg.get("power_ceiling_w"), declared_max)
         clipped = [w for w in watts if floor <= w <= ceiling]
         if len(clipped) != len(watts):
             caps.notes.append(f"Power targets clipped to the tool window {floor:.0f}-{ceiling:.0f} W.")
         watts = clipped
+        if len(watts) < 2:
+            caps.refusal_reasons.append(
+                "no firmware-declared power targets fit the tool's safe power window, "
+                "so a sweep cannot be planned."
+            )
+            self._power_bounds = None
+            return caps
 
         limit = int(num(self.cfg.get("max_power_points"), 10))
         if limit and len(watts) > limit:
@@ -195,12 +235,13 @@ class BraiinsOSAdapter(BaseAdapter):
                 "Power target",
                 "W",
                 watts,
-                minimum=declared_min if declared_min is not None else (watts[0] if watts else None),
-                maximum=declared_max if declared_max is not None else (watts[-1] if watts else None),
+                minimum=declared_min,
+                maximum=declared_max,
                 default=declared_default,
                 step=num(self.cfg.get("power_step_w"), 20) or 20,
             )
         ]
+        self._power_bounds = (watts[0], watts[-1])
         caps.notes.append(f"Firmware: {fw.label} ({fw.license}) - {fw.tuning}.")
         return caps
 
@@ -277,8 +318,25 @@ class BraiinsOSAdapter(BaseAdapter):
         watt = point.get("power_target")
         if watt is None:
             raise AdapterError("no power_target in this point")
+        bounds = getattr(self, "_power_bounds", None)
+        if bounds is None:
+            caps = self.capabilities()
+            if caps.refusal_reasons:
+                raise UnsupportedSetting("; ".join(caps.refusal_reasons))
+            bounds = getattr(self, "_power_bounds", None)
+        if not bounds:
+            raise UnsupportedSetting(
+                "the firmware did not declare a usable power-target range; refusing to write."
+            )
+        low, high = bounds
+        value = float(watt)
+        if value < low - 1e-9 or value > high + 1e-9:
+            raise UnsupportedSetting(
+                f"refusing power target {value:g} W: outside the validated "
+                f"{low:.0f}-{high:.0f} W range."
+            )
         try:
-            self.http.put_json(POWER_TARGET_PATH, {"watt": int(round(float(watt)))}, timeout=15)
+            self.http.put_json(POWER_TARGET_PATH, {"watt": int(round(value))}, timeout=15)
         except HttpError as exc:
             if exc.status in (401, 403):
                 raise AuthRequired("BraiinsOS rejected the write (auth)") from None
@@ -316,3 +374,26 @@ class BraiinsOSAdapter(BaseAdapter):
         if reading.power_w <= 0:
             warnings.append("power draw is 0 - the PSU/telemetry may be unavailable")
         return warnings
+
+    def preflight_blockers(self) -> List[str]:
+        """Hard reasons the first write must not happen."""
+        blockers: List[str] = []
+        try:
+            details = self._details_cached()
+        except AdapterError as exc:
+            return [f"cannot read device details before the first write: {exc}"]
+        if num(details.get("bosminer_uptime_s")) <= 0:
+            blockers.append("bosminer is not running (uptime 0); refusing to test.")
+        try:
+            reading = self.read()
+        except AdapterError as exc:
+            return blockers + [f"cannot read safety telemetry before the first write: {exc}"]
+        if reading.temp_c is None:
+            blockers.append(
+                "cooling temperature is not reported; refusing to test until safety telemetry is available."
+            )
+        if reading.power_w is None or reading.power_w <= 0:
+            blockers.append("power draw is not reported or is 0; refusing to test.")
+        if reading.hashrate_ghs is None or reading.hashrate_ghs <= 0:
+            blockers.append("hashrate is 0 or not reported; refusing to test.")
+        return blockers

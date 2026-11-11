@@ -10,13 +10,9 @@ from typing import Any, Dict
 # Hard safety minimums.  config.json can raise the floors but never lower
 # them: the adapter refuses to write below these values and the measurement
 # engine refuses to plan a point below them, whatever the firmware declares.
-# The requested sweep window is 525-1000 MHz and 1100-1300 mV.  A board that
-# declares a higher minimum (the QAXE at 192.168.0.121 declares 1120 mV with an
-# absolute minimum of 1050 mV) still starts at its own lowest valid option:
-# the tool never invents a voltage below what the firmware declares.  Going the
-# other way, a board whose firmware advertises a lower ceiling than the window
-# (the Bitaxe Gammas stop at 625-690 MHz / 1250 mV) has the grid extended upward
-# to the configured ceiling using the firmware's own step.
+# The tool only ever visits values the firmware itself declares: it never
+# invents a lower voltage and never extends a grid above the firmware's own
+# ceiling.  When the firmware declares no usable range the device is refused.
 HARD_MIN_FREQUENCY_MHZ = 500.0
 HARD_MIN_CORE_VOLTAGE_MV = 1000.0
 
@@ -52,7 +48,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     "plan": {
         "mode": "auto",
-        "max_points": 60,
+        "max_points": 24,
         "coarse_voltage_points": 6,
         "frequency_points": 12,
     },
@@ -61,17 +57,20 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "frequency_ceiling": 1000,
         "voltage_floor": 1100,
         "voltage_ceiling": 1300,
-        "max_frequency_points": 12,
-        "max_voltage_points": 8,
-        "frequency_fallback": [525, 550, 575, 600, 625, 650, 675, 700, 725, 750,
-                               775, 800, 825, 850, 875, 900, 925, 950, 975, 1000],
-        "voltage_fallback": [1100, 1150, 1200, 1250, 1300],
+        "max_frequency_points": 8,
+        "max_voltage_points": 6,
     },
     "braiinsos": {
         "power_floor_w": 300,
         "power_ceiling_w": 4000,
         "power_step_w": 100,
         "max_power_points": 10,
+    },
+    # Exact-identity allowlist.  A device is writable only when its full
+    # (manufacturer, model, hardware_revision, firmware) tuple appears here.
+    # Empty by default: unknown hardware and firmware are read-only.
+    "support": {
+        "verified": [],
     },
 }
 

@@ -12,9 +12,10 @@ class Knob:
 
     `values` is the full, ordered list of values the sweep may visit: the
     firmware's declared options clipped to the tool's hard safety window
-    (floor and ceiling; the config fallback list is used when none are left).
-    `minimum`/`maximum` are the enforced window actually used for plotting and
-    for checking the live setting, so they can be narrower than the firmware.
+    (floor and ceiling).  The tool never invents values and never extends the
+    list beyond what the firmware declares.  `minimum`/`maximum` are the
+    enforced window actually used for plotting and for checking the live
+    setting, so they can be narrower than the firmware.
     """
 
     key: str
@@ -62,6 +63,10 @@ class Capabilities:
     hash_unit: str = "TH/s"
     notes: List[str] = field(default_factory=list)
     evidence: List[str] = field(default_factory=list)
+    # Hard reasons the firmware cannot be swept at all (for example
+    # overclockEnabled = 0, or a declared limit that cannot be established).
+    # These are not warnings: every one of them blocks the first write.
+    refusal_reasons: List[str] = field(default_factory=list)
 
     def knob(self, key: str) -> Optional[Knob]:
         for knob in self.knobs:
@@ -122,7 +127,9 @@ class DeviceInfo:
     family: str = "unknown"
     family_label: str = "unknown"
     firmware: str = "unknown"
+    manufacturer: str = "unknown"
     model: str = "unknown"
+    hardware_revision: str = "unknown"
     asic: str = "unknown"
     coin: str = "unknown"
     algorithm: str = "unknown"

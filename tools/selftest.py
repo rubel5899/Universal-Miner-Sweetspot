@@ -80,7 +80,39 @@ def fast_settings() -> Dict[str, Any]:
         "max_voltage_points": 3,
     })
     settings["braiinsos"]["max_power_points"] = 3
+    # The shipped allowlist is empty on purpose.  The self-test injects the
+    # exact mock identities so the writable paths can be exercised; the mock
+    # device is a fixture, not a claim about real hardware.
+    settings["support"] = {"verified": [
+        {"manufacturer": "Bitaxe", "model": "gamma",
+         "hardware_revision": "v2.0", "firmware": "v2.15.1"},
+        {"manufacturer": "Bitmain", "model": "Antminer S19j Pro",
+         "hardware_revision": "am2-s19jpro", "firmware": "v24.8.0"},
+    ]}
     return settings
+
+
+#: Exact identity the mock AxeOS board reports.
+MOCK_AXEOS_IDENTITY = {
+    "manufacturer": "Bitaxe",
+    "model": "gamma",
+    "hardware_revision": "v2.0",
+    "firmware": "v2.15.1",
+}
+
+
+def verified_config(tmp: str, name: str = "verified-config.json",
+                    identities: List[Dict[str, str]] | None = None) -> str:
+    """Write a config that allowlists the mock identity for CLI tests.
+
+    The shipped ``config.json`` is deliberately fail-closed, so any CLI test
+    that expects a writable device has to opt the mock in explicitly.
+    """
+    payload = {"support": {"verified": identities or [dict(MOCK_AXEOS_IDENTITY)]}}
+    path = os.path.join(tmp, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    return path
 
 
 # ---------------------------------------------------------------------- checks
@@ -182,8 +214,17 @@ def test_axeos(tmp: str) -> None:
             check("recommendation is the most efficient point",
                   abs(float(chosen["j_per_th"]) - float(best["j_per_th"])) < 0.01)
 
+        # A clean run never saves by itself: run.json must not name a saved
+        # point until the explicit save step is asked for.
+        with open(run_path, "r", encoding="utf-8") as fh:
+            before_save = json.load(fh)
+        check("a clean run does not save a winner automatically",
+              not before_save.get("saved_point") and not before_save.get("saved_label"),
+              str({k: before_save.get(k) for k in ("saved_point", "saved_label")}))
+
         ctx = {"detection": detection, "caps": caps, "run": result, "priority": "efficiency"}
-        saved = sweetspot._save_best_point(detection, caps, result, outdir, "efficiency")
+        saved = sweetspot._save_best_point(detection, caps, result, outdir, "efficiency",
+                                           assume_yes=True)
         check("a finished run saves its most efficient point",
               bool(saved and saved.get("point")), str(saved))
         if chosen and saved and saved.get("point"):
@@ -258,7 +299,7 @@ def test_guard(tmp: str) -> None:
     server, _, sim = mock_miner.start_http("axeos", sim=mock_miner.Sim(500, 1100, 0))
     host, port = server.server_address
     settings = fast_settings()
-    settings["safety"]["max_asic_temp_c"] = 45
+    settings["safety"]["max_asic_temp_c"] = 50
     settings["axeos"]["max_voltage_points"] = 2
     try:
         detection = detect_mod.detect(f"{host}:{port}", settings=settings, verbose=False)
@@ -272,33 +313,21 @@ def test_guard(tmp: str) -> None:
         check("sweep stopped early", len(result.results) < len(planner.initial()),
               f"{len(result.results)} points")
         check("stop reason mentions the temperature",
-              "45C" in (result.stop_reason or ""), result.stop_reason)
+              "50C" in (result.stop_reason or ""), result.stop_reason)
         check("a guard verdict was recorded",
               any(row.get("verdict") == "GUARD" for row in result.results),
               str([row.get("verdict") for row in result.results]))
         check("restored after the guard trip", result.restored is True, result.restore_error)
         check("device back at its original setting",
               sim.frequency == 500 and sim.voltage == 1100, f"{sim.frequency}/{sim.voltage}")
-        # A stopped run still hands the miner its most efficient measured point
-        # (the guard trip is what ended the sweep, not a broken miner).  Only a
-        # run with nothing usable is left on the restored originals.
-        ok_rows = [row for row in result.results if row.get("verdict") == "OK"]
-        saved = sweetspot._save_best_point(detection, caps, result, outdir, "efficiency")
-        if ok_rows:
-            best = report.choose(ok_rows, "efficiency")
-            check("a stopped run saves its most efficient measured point",
-                  bool(saved and saved.get("point"))
-                  and saved["point"].get("frequency") == best.get("frequency")
-                  and saved["point"].get("coreVoltage") == best.get("coreVoltage"),
-                  f"{saved} vs {best.get('frequency')}/{best.get('coreVoltage')}")
-            check("the device is left on that saved point",
-                  sim.frequency == best.get("frequency")
-                  and sim.voltage == best.get("coreVoltage"),
-                  f"{sim.frequency}/{sim.voltage}")
-        else:
-            check("a stopped run with no usable point saves nothing", saved is None, str(saved))
-            check("device still at its original setting after that",
-                  sim.frequency == 500 and sim.voltage == 1100, f"{sim.frequency}/{sim.voltage}")
+        # A guard trip is not a clean run: nothing may be saved and the miner
+        # must stay on the settings it booted with.
+        saved = sweetspot._save_best_point(detection, caps, result, outdir, "efficiency",
+                                           assume_yes=True)
+        check("a stopped run saves nothing", saved is None, str(saved))
+        check("device still at its original setting after the guard trip",
+              sim.frequency == 500 and sim.voltage == 1100 and sim.restored,
+              f"{sim.frequency}/{sim.voltage} restored={sim.restored}")
         check("csv written for the partial run",
               os.path.exists(os.path.join(outdir, "sweep.csv")))
     finally:
@@ -475,7 +504,7 @@ def test_cli_json(tmp: str) -> None:
     buffer = io.StringIO()
     try:
         with contextlib.redirect_stdout(buffer):
-            code = sweetspot.main(["--config", os.path.join(ROOT, "config.json"), "scan",
+            code = sweetspot.main(["--config", verified_config(tmp), "scan",
                                    f"{host}:{port}", "--json", "--no-save"])
         check("scan --json exits 0", code == 0, str(code))
         payload = json.loads(buffer.getvalue())
@@ -733,14 +762,21 @@ def test_console(tmp: str) -> None:
               "d.activity" in landed and "setActivity" in landed)
         check("the opened page can start the sweet spot test",
               'id="startBtn"' in landed and "Start Sweet Spot" in landed)
-        check("the page says the best point is saved when the run finishes",
-              "most efficient" in landed)
+        # Saving is a separate, explicitly confirmed step: the page offers a
+        # Save button but never saves just because a run finished.
+        check("the page offers an explicit Save button",
+              'id="saveBtn"' in landed and "Save best point" in landed,
+              landed[landed.find('id="saveBtn"') - 50:landed.find('id="saveBtn"') + 60])
+        check("saving the best point asks for confirmation",
+              "confirm(" in landed and "/save" in landed)
+        check("the page says nothing is saved automatically",
+              "Nothing is saved automatically" in landed)
         check("the page auto-opens the report when a run finishes",
               "openReportOnce" in landed)
 
         # A power-cycled AxeOS miner can come back with overclockEnabled = 0.
-        # Its firmware still applies the writes (the sweep verifies every point
-        # after it settles), so that flag must not keep Start disabled.
+        # That is a firmware lock: every frequency/voltage sweep must be
+        # refused, never overridden.
         class _FakeCaps:
             writable_knobs = [object()]
             knobs = writable_knobs
@@ -749,7 +785,8 @@ def test_console(tmp: str) -> None:
             "reachable": True, "caps": _FakeCaps(), "overclock_disabled": True,
             "plan": {"preview": {"points": 3}},
         })
-        check("overclockEnabled = 0 does not block Start", blocked == "", blocked)
+        check("overclockEnabled = 0 blocks Start",
+              bool(blocked) and "overclockEnabled" in blocked, blocked)
 
         # The page reads the saved point from run.json so it can say which
         # setting the miner is on now (and whether saving it worked).
@@ -1046,10 +1083,11 @@ def test_sweep_window(tmp: str) -> None:
           and all(value >= 525 for value in clipped.knob("frequency").values),
           str(clipped.knob("coreVoltage").values))
 
-    # A Gamma-style board: the firmware advertises less than the window
-    # (625-690 MHz / 1250 mV) but accepts higher values - one Gamma is already
-    # running above its own list.  The grid must be extended upward to the
-    # configured ceiling with the firmware's own step, never downward.
+    # A Gamma-style board: the firmware advertises only part of the configured
+    # window (400-625 MHz / 1000-1250 mV).  Only the values it actually declares
+    # and that sit inside the safe window may be swept: the grid is never
+    # extended above the firmware's own list, because the firmware has not
+    # agreed that those values are valid for this board.
     gamma = {
         "ASICModel": "BM1370",
         "deviceModel": "Gamma",
@@ -1064,29 +1102,30 @@ def test_sweep_window(tmp: str) -> None:
     g_caps = AxeOSAdapter(None, "192.0.2.3", {}, asic=gamma, settings=gamma_live).capabilities()
     g_freq = g_caps.knob("frequency")
     g_volt = g_caps.knob("coreVoltage")
-    check("a Gamma-style grid is extended to 1000 MHz and 1300 mV",
+    check("a Gamma-style grid stays inside the firmware's declared values",
           g_freq is not None and g_volt is not None
-          and g_freq.values[0] == 525 and g_freq.values[-1] == 1000
-          and g_volt.values[0] == 1100 and g_volt.values[-1] == 1300,
-          f"{g_freq.values[0] if g_freq else None}-"
-          f"{g_freq.values[-1] if g_freq else None} MHz, "
-          f"{g_volt.values[0] if g_volt else None}-"
-          f"{g_volt.values[-1] if g_volt else None} mV")
-    check("the Gamma grid uses the firmware's own 25 MHz / 50 mV step",
-          g_freq is not None and len(g_freq.values) == 20
-          and g_volt is not None and len(g_volt.values) == 5,
-          f"{len(g_freq.values) if g_freq else 0} freq x {len(g_volt.values) if g_volt else 0} volt")
-    check("the upward extension is explained, not hidden",
-          any("Extended the frequency grid" in note for note in g_caps.notes)
-          and any("Extended the core voltage grid" in note for note in g_caps.notes),
+          and g_freq.values == [525, 550, 600, 625]
+          and g_volt.values == [1100, 1150, 1200, 1250],
+          f"{g_freq.values if g_freq else None} MHz, "
+          f"{g_volt.values if g_volt else None} mV")
+    check("the grid is never extended above the firmware's declared ceiling",
+          g_freq is not None and g_freq.values[-1] == 625 and 1000 not in g_freq.values
+          and g_volt is not None and g_volt.values[-1] == 1250 and 1300 not in g_volt.values,
+          str(g_freq.values if g_freq else None))
+    check("the firmware's lower values are dropped and explained",
+          any("Dropped" in note and "frequency" in note for note in g_caps.notes)
+          and any("Dropped" in note and "core voltage" in note for note in g_caps.notes),
+          " | ".join(g_caps.notes)[-240:])
+    check("no upward-extension note is produced",
+          not any("Extended" in note for note in g_caps.notes),
           " | ".join(g_caps.notes)[-240:])
 
     gamma3 = dict(gamma)
     gamma3["frequencyOptions"] = list(gamma["frequencyOptions"]) + [690]
     g3_caps = AxeOSAdapter(None, "192.0.2.4", {}, asic=gamma3, settings=gamma_live).capabilities()
     g3_freq = g3_caps.knob("frequency")
-    check("a larger declared top is kept while the grid still reaches 1000 MHz",
-          g3_freq is not None and 690 in g3_freq.values and g3_freq.values[-1] == 1000,
+    check("a higher declared top is kept as the top of the sweep",
+          g3_freq is not None and g3_freq.values == [525, 550, 600, 625, 690],
           str(g3_freq.values if g3_freq else None))
 
     # Full grid: every declared frequency x every declared voltage, in-window.
@@ -1124,9 +1163,13 @@ def test_sweep_window(tmp: str) -> None:
     gamma_grid_caps = AxeOSAdapter(None, "192.0.2.3", {}, asic=gamma,
                                    settings=live_grid).capabilities()
     gamma_grid = sweep.make_planner(gamma_grid_caps, live_grid).initial()
-    check("the Gamma full grid is 20 frequencies x 5 voltages",
-          len(gamma_grid) == 100,
-          f"{len(gamma_grid)} points")
+    check("the Gamma full grid uses only firmware-declared values",
+          len(gamma_grid) == 16
+          and {p["frequency"] for p in gamma_grid} == {525, 550, 600, 625}
+          and {p["coreVoltage"] for p in gamma_grid} == {1100, 1150, 1200, 1250},
+          f"{len(gamma_grid)} points from "
+          f"{len(gamma_grid_caps.knob('frequency').values)} x "
+          f"{len(gamma_grid_caps.knob('coreVoltage').values)}")
 
     # Power policy: "stop" ends the sweep, "record" keeps the point and moves on.
     over_cap = sweep.Reading(hashrate_ghs=3000.0, power_w=130.0, temp_c=55.0)
@@ -1148,9 +1191,9 @@ def test_sweep_window(tmp: str) -> None:
           and engine_record._power_over_cap(hot) is None,
           str(engine_record._hard_guard_trip(hot)))
 
-    # The most efficient point must be written to the miner even when the sweep
-    # stopped early (guard trip, Ctrl-C, dead disk).  The over-cap point is
-    # never chosen, and a run with no usable point writes nothing.
+    # Saving is opt-in and only for a clean run.  A guard trip, Ctrl-C, an
+    # error, or a run whose originals were not verified as restored must never
+    # write anything, even when the caller asks to save.
     class _FakeAdapter:
         def __init__(self) -> None:
             self.applied_point = None
@@ -1169,11 +1212,12 @@ def test_sweep_window(tmp: str) -> None:
             )
 
         def restore(self, snapshot):
-            raise AssertionError("the winner must not be rolled back")
+            self.applied_point = dict(snapshot or {})
 
     class _FakeDetection:
         def __init__(self, adapter) -> None:
             self.adapter = adapter
+            self.target = "192.0.2.9"
 
     savedir = os.path.join(tmp, "save-after-stop")
     os.makedirs(savedir, exist_ok=True)
@@ -1193,35 +1237,76 @@ def test_sweep_window(tmp: str) -> None:
     )
     fake = _FakeAdapter()
     saved = sweetspot._save_best_point(
-        _FakeDetection(fake), power_caps, stopped, savedir, "efficiency")
-    check("a stopped sweep still saves its best point", bool(saved and saved.get("point")),
-          str(saved))
+        _FakeDetection(fake), power_caps, stopped, savedir, "efficiency",
+        assume_yes=True)
+    check("a stopped sweep saves nothing", saved is None, str(saved))
+    check("a stopped sweep writes nothing to the miner",
+          fake.applied_point is None, str(fake.applied_point))
+
+    declining = _FakeAdapter()
+    real_confirm = sweetspot._confirm
+    try:
+        sweetspot._confirm = lambda prompt: False
+        declined = sweetspot._save_best_point(
+            _FakeDetection(declining), power_caps,
+            sweep.RunResult(code=0, outdir=savedir, results=rows,
+                            original={"frequency": 800, "coreVoltage": 1260},
+                            restored=True),
+            savedir, "efficiency")
+    finally:
+        sweetspot._confirm = real_confirm
+    check("declining the save prompt writes nothing",
+          declined is None and declining.applied_point is None,
+          f"{declined} {declining.applied_point}")
+
+    opted_in = _FakeAdapter()
+    saved = sweetspot._save_best_point(
+        _FakeDetection(opted_in), power_caps,
+        sweep.RunResult(code=0, outdir=savedir, results=rows,
+                        original={"frequency": 800, "coreVoltage": 1260},
+                        restored=True),
+        savedir, "efficiency", assume_yes=True)
+    check("an opted-in clean run saves its most efficient point",
+          bool(saved and saved.get("point")), str(saved))
     check("the saved point is the most efficient one, never the over-cap point",
-          fake.applied_point is not None
-          and fake.applied_point.get("frequency") == 525
-          and fake.applied_point.get("coreVoltage") == 1150,
-          str(fake.applied_point))
+          opted_in.applied_point is not None
+          and opted_in.applied_point.get("frequency") == 525
+          and opted_in.applied_point.get("coreVoltage") == 1150,
+          str(opted_in.applied_point))
     check("a run with no usable point saves nothing",
           sweetspot._save_best_point(
               _FakeDetection(_FakeAdapter()), power_caps,
-              sweep.RunResult(code=3, results=[], restored=True), savedir, "efficiency") is None)
+              sweep.RunResult(code=0, results=[], restored=True), savedir, "efficiency",
+              assume_yes=True) is None)
     check("a run that could not restore the originals is not overwritten",
           sweetspot._save_best_point(
               _FakeDetection(_FakeAdapter()), power_caps,
-              sweep.RunResult(code=5, outdir=savedir, results=rows,
+              sweep.RunResult(code=0, outdir=savedir, results=rows,
                               original={"frequency": 800, "coreVoltage": 1260},
                               restore_error="timeout", restored=False),
-              savedir, "efficiency") is None)
+              savedir, "efficiency", assume_yes=True) is None)
 
     parser = sweetspot.build_parser()
     run = parser.parse_args(["run", "192.0.2.3"])
     run_off = parser.parse_args(["run", "192.0.2.3", "--no-open"])
+    run_save = parser.parse_args(["run", "192.0.2.3", "--save"])
+    run_yes = parser.parse_args(["run", "192.0.2.3", "--yes-save"])
     resume = parser.parse_args(["resume", "--dir", tmp])
     resume_off = parser.parse_args(["resume", "--dir", tmp, "--no-open"])
+    save_cmd = parser.parse_args(["save", "--dir", tmp])
     check("a manual run opens its report by default", run.open is True)
     check("--no-open disables that for run", run_off.open is False)
+    check("a run does not save unless asked", run.save is False and run.yes_save is False)
+    check("--save is opt-in", run_save.save is True and run_save.yes_save is False)
+    check("--yes-save is an explicit opt-in without a prompt",
+          run_yes.save is False and run_yes.yes_save is True)
+    check("the old --keep flag is gone", not hasattr(run, "keep"))
     check("a resumed run opens its report by default", resume.open is True)
     check("--no-open disables that for resume", resume_off.open is False)
+    check("a resumed run does not save unless asked",
+          resume.save is False and resume.yes_save is False)
+    check("save is a separate subcommand", save_cmd.func is sweetspot.cmd_save)
+    check("save asks for confirmation unless --yes", save_cmd.yes is False)
 
     with open(os.path.join(ROOT, "minerscan", "webui.py"), "r", encoding="utf-8") as fh:
         console_source = fh.read()
@@ -1258,6 +1343,235 @@ def test_sweep_window(tmp: str) -> None:
         sweep.atomic_write_json = real_write
 
 
+def test_safety_gates(tmp: str) -> None:
+    """Every fail-closed gate: unknown hardware, missing telemetry, faults."""
+    print("\n== fail-closed safety gates ==")
+    from minerscan.adapters.base import UnsupportedSetting  # noqa: E402
+
+    settings = fast_settings()
+    sim = mock_miner.Sim(500, 1100, 0)
+    server, _, _ = mock_miner.start_http("axeos", sim=sim)
+    host, port = server.server_address
+    target = f"{host}:{port}"
+
+    def refused(call) -> bool:
+        try:
+            call()
+        except UnsupportedSetting:
+            return True
+        except Exception:
+            return False
+        return False
+
+    try:
+        # ---------------------------------------------------- support allowlist
+        closed = copy.deepcopy(settings)
+        closed["support"] = {"verified": []}
+        detection = detect_mod.detect(target, settings=closed, verbose=False)
+        check("a complete but unverified identity is read-only",
+              detection.programmable is False
+              and detection.support is not None
+              and detection.support.known is True
+              and detection.support.allowed is False,
+              str(detection.support))
+        check("the read-only reason points at support.verified",
+              any("support.verified" in reason for reason in detection.refusal_reasons),
+              " | ".join(detection.refusal_reasons)[:200])
+        check("an unverified device is never written to", sim.writes == 0, str(sim.writes))
+
+        # ------------------------------------------------ overclock disabled
+        sim.overclock_enabled = False
+        detection = detect_mod.detect(target, settings=settings, verbose=False)
+        check("overclockEnabled = 0 refuses the sweep",
+              detection.programmable is False
+              and any("overclockEnabled" in reason
+                      for reason in detection.refusal_reasons),
+              " | ".join(detection.refusal_reasons)[:200])
+        caps = detection.capabilities
+        check("overclockEnabled = 0 exposes no writable knob",
+              caps is None or not caps.writable,
+              str([knob.key for knob in caps.knobs]) if caps else "no capabilities")
+        check("a direct apply is refused while overclocking is disabled",
+              refused(lambda: detection.adapter.apply(
+                  {"frequency": 525, "coreVoltage": 1150})))
+        check("overclock-disabled device was never written to", sim.writes == 0, str(sim.writes))
+        sim.overclock_enabled = True
+
+        # ------------------------------------------------ missing telemetry
+        required = {
+            "temp": "ASIC temperature",
+            "power": "power draw",
+            "hashRate": "hashrate",
+            "maxPower": "the firmware's maximum power",
+            "frequency": "the current frequency",
+            "coreVoltage": "the current core voltage",
+        }
+        for key, label in required.items():
+            sim.omit = {key}
+            detection = detect_mod.detect(target, settings=settings, verbose=False)
+            reasons = " | ".join(detection.refusal_reasons)
+            check(f"missing {key} telemetry blocks the sweep",
+                  detection.programmable is False and f"{label} is not reported" in reasons,
+                  reasons[:200])
+            check(f"missing {key} telemetry writes nothing", sim.writes == 0, str(sim.writes))
+        sim.omit = set()
+
+        # ---------------------------------------------------- baseline faults
+        faults = [
+            ("overheat", True, False, "overheat"),
+            ("power_fault", 1, 0, "power fault"),
+            ("hardware_fault", 1, 0, "hardware fault"),
+        ]
+        real_sleep = sweep.time.sleep
+        try:
+            sweep.time.sleep = lambda seconds: None
+            for field, on, off, word in faults:
+                setattr(sim, field, on)
+                detection = detect_mod.detect(target, settings=settings, verbose=False)
+                check(f"baseline {word} blocks the sweep",
+                      detection.programmable is False
+                      and any(word in reason for reason in detection.refusal_reasons),
+                      " | ".join(detection.refusal_reasons)[:200])
+                caps = detection.capabilities
+                if caps is not None and caps.writable:
+                    planner = sweep.make_planner(caps, settings, mode="grid")
+                    engine = sweep.Engine(detection.adapter, caps, settings,
+                                          os.path.join(tmp, f"fault-{field}"), planner)
+                    result = engine.run()
+                    check(f"baseline {word} aborts before the first write",
+                          result.code == 4 and sim.writes == 0,
+                          f"code={result.code} writes={sim.writes} {result.stop_reason}")
+                    check(f"the stop reason names the {word}",
+                          word in (result.stop_reason or "").lower(), result.stop_reason)
+                setattr(sim, field, off)
+        finally:
+            sweep.time.sleep = real_sleep
+
+        # ------------------------------------- declared limits are never exceeded
+        detection = detect_mod.detect(target, settings=settings, verbose=False)
+        check("the recovered mock is writable again", detection.programmable is True,
+              " | ".join(detection.refusal_reasons)[:200])
+        caps = detection.capabilities
+        freq = caps.knob("frequency") if caps else None
+        volt = caps.knob("coreVoltage") if caps else None
+        check("frequency values stay inside the declared safe window",
+              freq is not None and freq.values
+              and min(freq.values) >= 525 and max(freq.values) <= 900,
+              str(freq.values if freq else None))
+        check("voltage values stay inside the declared safe window",
+              volt is not None and volt.values
+              and min(volt.values) >= 1100 and max(volt.values) <= 1250,
+              str(volt.values if volt else None))
+        before = sim.writes
+        too_high = {"frequency": 1000, "coreVoltage": 1200}
+        too_low = {"frequency": 500, "coreVoltage": 1200}
+        too_much_voltage = {"frequency": 700, "coreVoltage": 1300}
+        undeclared = {"frequency": 530, "coreVoltage": 1150}
+        for name, point in (("above the ceiling", too_high),
+                            ("below the floor", too_low),
+                            ("above the voltage ceiling", too_much_voltage),
+                            ("not a firmware-declared value", undeclared)):
+            check(f"apply refuses a point {name}",
+                  refused(lambda point=point: detection.adapter.apply(point)), str(point))
+        check("refused points never reached the firmware", sim.writes == before,
+              f"{before} -> {sim.writes}")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # ------------------------------------------- BraiinsOS power-target bounds
+    bsim = mock_miner.Sim(500, 1100, 1200)
+    bserver, _, _ = mock_miner.start_http("braiinsos", sim=bsim)
+    bhost, bport = bserver.server_address
+    try:
+        detection = detect_mod.detect(f"{bhost}:{bport}", settings=settings, verbose=False)
+        check("the BraiinsOS mock is writable", detection.programmable is True,
+              " | ".join(detection.refusal_reasons)[:200])
+        caps = detection.capabilities
+        knob = caps.knob("power_target") if caps else None
+        check("power targets stay inside the firmware's declared range",
+              knob is not None and knob.values
+              and min(knob.values) >= 400 and max(knob.values) <= 3600,
+              str(knob.values if knob else None))
+        before = bsim.writes
+        check("a power target above the validated range is refused",
+              refused(lambda: detection.adapter.apply({"power_target": 3800})))
+        check("a power target below the validated range is refused",
+              refused(lambda: detection.adapter.apply({"power_target": 300})))
+        check("refused power targets never reached the firmware", bsim.writes == before,
+              f"{before} -> {bsim.writes}")
+
+        bsim.omit = {"power_max"}
+        detection = detect_mod.detect(f"{bhost}:{bport}", settings=settings, verbose=False)
+        check("a missing declared power maximum blocks the sweep",
+              detection.programmable is False
+              and any("valid power-target range" in reason
+                      for reason in detection.refusal_reasons),
+              " | ".join(detection.refusal_reasons)[:200])
+        check("the blocked BraiinsOS device was never written to", bsim.writes == before,
+              str(bsim.writes))
+        bsim.omit = set()
+    finally:
+        bserver.shutdown()
+        bserver.server_close()
+
+    # ------------------------------------- multi-miner runs need each approval
+    class _ApprovalDetection:
+        def __init__(self, target: str) -> None:
+            self.target = target
+            self.programmable = True
+            self.capabilities = object()
+
+    def approval_run(two_miners: bool):
+        calls: List[str] = []
+        prompts: List[str] = []
+
+        def fake_discover(**kwargs):
+            targets = ["192.0.2.11", "192.0.2.12"] if two_miners else ["192.0.2.11"]
+            return discover_mod.Discovery(
+                subnets=["192.0.2.0/24"],
+                miners=[discover_mod.Found(ip=item, target=item, family="axeos",
+                                           label="AxeOS") for item in targets],
+            )
+
+        def fake_detect(item, **kwargs):
+            return _ApprovalDetection(item)
+
+        def fake_run(detection, run_settings, run_args):
+            calls.append(detection.target)
+            return 0
+
+        def fake_confirm(prompt):
+            prompts.append(prompt)
+            return False
+
+        real = (discover_mod.discover, detect_mod.detect, sweetspot._show_detection,
+                sweetspot._run_detection, sweetspot._confirm)
+        try:
+            discover_mod.discover = fake_discover
+            detect_mod.detect = fake_detect
+            sweetspot._show_detection = lambda *args, **kwargs: None
+            sweetspot._run_detection = fake_run
+            sweetspot._confirm = fake_confirm
+            args = sweetspot.build_parser().parse_args(
+                ["discover", "--all", "--yes", "--no-html", "--subnet", "192.0.2.0/24"])
+            code = sweetspot.cmd_discover(args)
+        finally:
+            (discover_mod.discover, detect_mod.detect, sweetspot._show_detection,
+             sweetspot._run_detection, sweetspot._confirm) = real
+        return code, calls, prompts
+
+    code, calls, prompts = approval_run(two_miners=True)
+    check("two miners are each asked for approval, even with --yes",
+          len(prompts) == 2 and code == 0 and calls == [],
+          f"code={code} prompts={len(prompts)} calls={calls}")
+    check("declining every miner sweeps nothing", calls == [], str(calls))
+    code, calls, prompts = approval_run(two_miners=False)
+    check("--yes may skip the prompt only for exactly one miner",
+          len(prompts) == 0 and code == 0 and calls == ["192.0.2.11"],
+          f"code={code} prompts={len(prompts)} calls={calls}")
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Self-test the sweet-spot finder.")
     parser.add_argument("--full", action="store_true", help="also test reboot recovery")
@@ -1266,7 +1580,7 @@ def main(argv: List[str] | None = None) -> int:
 
     tests = [test_axeos, test_failed_run, test_guard, test_braiinsos, test_auth, test_closed,
              test_cgminer, test_unreachable, test_discover, test_console, test_cli_json,
-             test_sweep_window]
+             test_sweep_window, test_safety_gates]
     if args.full:
         tests.append(test_dropout)
 

@@ -321,7 +321,6 @@ class Engine:
         outdir: str,
         planner: Planner,
         priority: str = "efficiency",
-        keep: bool = False,
         force: bool = False,
         progress=None,
         original_override: Optional[Dict[str, Any]] = None,
@@ -333,7 +332,6 @@ class Engine:
         self.outdir = outdir
         self.planner = planner
         self.priority = priority
-        self.keep = keep
         self.force = force
         self.progress = progress or (lambda message: None)
         self.stop_file = stop_file
@@ -392,11 +390,15 @@ class Engine:
         """Trips that must always end the sweep.
 
         These are the true safety limits: temperature, overheat flags and
-        hardware/power faults.  The declared power cap is handled separately
-        by ``_power_over_cap`` so a grid run can record an over-cap point
-        instead of aborting the whole sweep.
+        hardware/power faults.  A missing temperature reading is itself a trip:
+        the tool never keeps writing while it cannot see the thermals.  The
+        declared power cap is handled separately by ``_power_over_cap`` so a
+        grid run can record an over-cap point instead of aborting the whole
+        sweep when the policy allows it.
         """
-        if reading.temp_c is not None and reading.temp_c >= self.max_temp:
+        if reading.temp_c is None:
+            return "ASIC temperature is not reported"
+        if reading.temp_c >= self.max_temp:
             return f"ASIC {reading.temp_c:.0f}C >= {self.max_temp:.0f}C"
         if reading.vr_temp_c is not None and reading.vr_temp_c >= self.max_vr_temp:
             return f"VR {reading.vr_temp_c:.0f}C >= {self.max_vr_temp:.0f}C"
@@ -410,11 +412,11 @@ class Engine:
         return None
 
     def _power_over_cap(self, reading: Reading) -> Optional[str]:
-        if (
-            self.caps.max_power_w
-            and reading.power_w > self.caps.max_power_w * 1.02
-            and not self._is_power_target_device()
-        ):
+        if self._is_power_target_device():
+            return None
+        if self.caps.max_power_w is None:
+            return "the firmware did not declare a maximum power"
+        if reading.power_w > self.caps.max_power_w * 1.02:
             return f"power {reading.power_w:.0f}W over cap {self.caps.max_power_w:.0f}W"
         return None
 
@@ -452,6 +454,7 @@ class Engine:
         summary = summarise(rows)
         if summary is None:
             return None
+        last = rows[-1]
         reading = Reading(
             hashrate_ghs=summary.hashrate_ghs,
             power_w=summary.power_w,
@@ -459,6 +462,8 @@ class Engine:
             vr_temp_c=summary.vr_temp_c,
             error_pct=summary.error_pct,
             fan_rpm=summary.fan_rpm,
+            extra=dict(last.extra or {}),
+            present=dict(last.present or {}),
         )
         return reading
 
@@ -473,7 +478,6 @@ class Engine:
             "updated": now().isoformat(timespec="seconds"),
             "plan_mode": self.planner.mode,
             "priority": self.priority,
-            "keep": self.keep,
             "original": self.original,
             "timing": self.timing,
             "safety": self.safety,
@@ -595,6 +599,17 @@ class Engine:
             log(problem)
             return self.result
 
+        try:
+            self._check_plan()
+        except SafetyAbort as exc:
+            self.result.code = 4
+            self.result.message = str(exc)
+            self.stop_reason = str(exc)
+            self.result.stop_reason = self.stop_reason
+            log(str(exc))
+            self._write_run_json("aborted")
+            return self.result
+
         if self.original_override:
             self.original = dict(self.original_override)
             log(f"original settings (from the previous run): {self.original}")
@@ -633,12 +648,12 @@ class Engine:
             self.stop_reason = str(exc)
             self.result.code = 4
             self.result.message = str(exc)
+            self.result.stop_reason = self.stop_reason
             self._restore()
             self._write_run_json("aborted")
             return self.result
 
         self._open_csv(baseline)
-        self._write_run_json("running")
         self._write_run_json("running")
 
         total = self.planner.preview().get("points", 0)
@@ -673,7 +688,6 @@ class Engine:
             self.result.original = self.original
             self.result.stop_reason = self.stop_reason
             self.result.results = self.results
-            self.result.restored = self.result.restored or self.keep
             if self.result.code == 0:
                 self.result.code = 3 if not self._usable() else 0
             self._write_run_json("finished")
@@ -681,6 +695,25 @@ class Engine:
         return self.result
 
     def _check_measurable(self, baseline: Reading) -> None:
+        # Baseline safety checks run before the first write.  A fault or a
+        # missing required signal aborts the run; it is never downgraded to a
+        # warning and never silently skipped.
+        if baseline.temp_c is None:
+            raise SafetyAbort(
+                "the miner does not report an ASIC temperature. Refusing to test "
+                "without thermal telemetry."
+            )
+        if baseline.power_w is None:
+            raise SafetyAbort(
+                "the miner does not report power draw. Refusing to test without "
+                "power telemetry."
+            )
+        hard = self._hard_guard_trip(baseline)
+        if hard:
+            raise SafetyAbort(f"baseline safety check failed: {hard}")
+        power = self._power_over_cap(baseline)
+        if power:
+            raise SafetyAbort(f"baseline safety check failed: {power}")
         if baseline.power_w <= 0:
             raise SafetyAbort(
                 "the miner reports 0 W, so J/TH cannot be computed. "
@@ -695,6 +728,26 @@ class Engine:
             if self.require_hashrate and not self.force:
                 raise SafetyAbort(message + " Fix the pool first, or pass --force to sweep anyway.")
             log(f"  ! {message}")
+
+    def _check_plan(self) -> None:
+        """Refuse a plan that cannot be built from declared values."""
+        if not self.knobs:
+            raise SafetyAbort("the firmware declares no writable safety knob.")
+        for knob in self.knobs:
+            if not knob.values:
+                raise SafetyAbort(
+                    f"the firmware declares no safe {knob.label.lower()} values; "
+                    "refusing to build a sweep."
+                )
+            if knob.minimum is None or knob.maximum is None:
+                raise SafetyAbort(
+                    f"the safe {knob.label.lower()} window could not be established."
+                )
+        if self.caps.max_power_w is None and not self._is_power_target_device():
+            raise SafetyAbort(
+                "the firmware does not declare a maximum power; refusing to test "
+                "without a verified power cap."
+            )
 
     def _usable(self) -> List[Dict[str, Any]]:
         return [
@@ -954,10 +1007,6 @@ class Engine:
 
     # -------------------------------------------------------------------- restore
     def _restore(self) -> None:
-        if self.keep:
-            log("--keep given: leaving the current settings in place")
-            self.result.restored = True
-            return
         if not self.original:
             return
         if not self._wrote:
@@ -982,7 +1031,7 @@ class Engine:
             log(f"     {self.original}")
             return
         try:
-            reading = self._read(attempts=3, delay=3.0) if not self.keep else None
+            reading = self._read(attempts=3, delay=3.0)
             confirmed = False
             mismatch: List[str] = []
             if reading is not None:

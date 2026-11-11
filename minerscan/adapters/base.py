@@ -78,5 +78,9 @@ class BaseAdapter:
         """Return human-readable warnings about the current state (read-only)."""
         return []
 
+    def preflight_blockers(self) -> List[str]:
+        """Return hard reasons the first write must not happen (read-only)."""
+        return []
+
     def close(self) -> None:
         return None

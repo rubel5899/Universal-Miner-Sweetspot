@@ -12,14 +12,18 @@ Usage
     python sweetspot.py discover
     python sweetspot.py discover --subnet 192.168.0.0/24
     python sweetspot.py run  192.168.0.154
-    python sweetspot.py run  192.168.0.154 --plan grid --yes
+    python sweetspot.py run  192.168.0.154 --plan grid --yes --save
+    python sweetspot.py save --dir runs/192.168.0.154_2026-10-25_19-03-20
     python sweetspot.py resume --dir runs/192.168.0.154_2026-10-25_19-03-20
     python sweetspot.py web --open
 
 Nothing is written to a miner by ``scan``, ``discover`` or ``web``. ``run`` asks
 for confirmation before the first write, restores the original settings while it
-sweeps, and when it finishes on its own leaves the miner on the most efficient
-point it measured (read back and confirmed) and writes the report.
+sweeps, and always leaves the originals in place when it finishes. A winning
+point is saved only when you ask for it explicitly: pass ``--save`` to ``run``
+(and confirm at the end) or use the separate ``save`` subcommand on a finished
+run. A run that stopped early, tripped a guard, was interrupted, or could not
+restore the originals is never saved.
 
 Exit codes
 ----------
@@ -43,7 +47,7 @@ import sys
 import time
 import traceback
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 #: Where the Python modules live.  In a PyInstaller build this is the temporary
@@ -169,6 +173,9 @@ def print_detection(detection: detect_mod.Detection) -> None:
     if info.source_url:
         note(f"source         : {info.source_url}")
     note(f"programmable   : {'YES' if detection.programmable else 'NO'}")
+    if detection.support is not None:
+        verdict = "verified for tuning" if detection.support.allowed else "read-only"
+        note(f"support policy : {verdict}  ({detection.support.reason})")
     if fw.tuning:
         note(f"tuning knob    : {fw.tuning}")
 
@@ -200,6 +207,10 @@ def print_detection(detection: detect_mod.Detection) -> None:
         note("warnings:")
         for line in detection.warnings:
             note(f"  ! {line}")
+    if detection.refusal_reasons:
+        note("refused because:")
+        for line in detection.refusal_reasons:
+            note(f"  - {line}")
 
     print()
     if detection.error:
@@ -325,6 +336,13 @@ def _refuse(detection: detect_mod.Detection) -> int:
         log("         Its limits are not discoverable and it has no safe API to tune,")
         log("         so this tool will not touch it.")
         return 5
+    blockers = detection.refusal_reasons
+    if blockers:
+        log(f"REFUSED: {info.family_label} did not pass the safety checks.")
+        for line in blockers:
+            log(f"         - {line}")
+        log("         Nothing was written. Fix the cause, then scan again.")
+        return 5
     log(f"REFUSED: {info.family_label} is open source, but it exposes no writable")
     log("         frequency / voltage / power-target control.")
     for line in info.notes:
@@ -383,43 +401,15 @@ def _record_saved(outdir: str, point: Optional[Dict[str, Any]], label: str = "",
         pass
 
 
-def _save_best_point(detection, caps, result, outdir: str,
-                     priority: str) -> Optional[Dict[str, Any]]:
-    """Leave the miner on the run's recommended (most efficient) point.
+def _apply_verified(adapter, caps, point: Dict[str, Any],
+                    original: Dict[str, Any]) -> Tuple[bool, str]:
+    """Write *point*, confirm it with a read-back, restore on failure.
 
-    The engine restores the originals when a sweep ends, so the winner is
-    written afterwards and confirmed with a read-back.  If the write or the
-    read-back fails, the original settings are restored again - the miner is
-    never left on an unconfirmed point.
+    A setting that was not read back from the device is never reported as
+    saved.  If the write or the read-back fails, the originals are written back
+    so the miner is not left on an unconfirmed point.
     """
-    # Save the winner even when the sweep stopped early (guard trip, Ctrl-C,
-    # a disk that filled up): the chosen point is still one that was measured
-    # with verdict OK.  Only a run with no usable point - or one whose
-    # originals could not be restored, meaning the miner is not answering - is
-    # left untouched.
-    if not result.results or result.restore_error:
-        return None
-    if result.stop_reason:
-        log(f"  sweep stopped early ({result.stop_reason})")
-        log("  saving the most efficient point measured so far")
-    try:
-        chosen = report.choose(result.results, priority)
-    except Exception:
-        chosen = None
-    if not chosen:
-        return None
-
-    point: Dict[str, Any] = {}
-    for knob in caps.writable_knobs:
-        if chosen.get(knob.key) is not None:
-            point[knob.key] = chosen[knob.key]
-    if not point:
-        return None
-    adapter = detection.adapter
-    if adapter is None:
-        return None
     label = _describe_point(point, caps)
-
     error = ""
     for attempt in range(3):
         try:
@@ -428,7 +418,7 @@ def _save_best_point(detection, caps, result, outdir: str,
             break
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
-            log(f"  ! could not save {label} (attempt {attempt + 1}): {error}")
+            log(f"  ! could not apply {label} (attempt {attempt + 1}): {error}")
             time.sleep(3)
 
     mismatch: List[str] = []
@@ -450,7 +440,9 @@ def _save_best_point(detection, caps, result, outdir: str,
                         continue
                     target = float(point[knob.key])
                     if abs(float(reported) - target) > max(2.0, abs(target) * 0.02):
-                        mismatch.append(f"{knob.label} is {float(reported):g}, expected {target:g}")
+                        mismatch.append(
+                            f"{knob.label} is {float(reported):g}, expected {target:g}"
+                        )
             if not mismatch:
                 break
             if attempt < 3:
@@ -459,11 +451,72 @@ def _save_best_point(detection, caps, result, outdir: str,
     if error or mismatch:
         problem = error or "; ".join(mismatch)
         note(f"  ! could not save {label}: {problem}")
-        try:
-            adapter.restore(result.original)
-            log("  original settings restored instead")
-        except Exception as exc:
-            log(f"  !! could not restore the originals either: {exc}")
+        if original:
+            try:
+                adapter.restore(original)
+                log("  original settings restored instead")
+            except Exception as exc:
+                log(f"  !! could not restore the originals either: {exc}")
+        return False, problem
+    return True, ""
+
+
+def _point_from_result(caps, result, priority: str) -> Optional[Dict[str, Any]]:
+    """The winning point of *result* restricted to its writable knobs."""
+    try:
+        chosen = report.choose(result.results, priority)
+    except Exception:
+        chosen = None
+    if not chosen:
+        return None
+    point: Dict[str, Any] = {}
+    for knob in caps.writable_knobs:
+        if chosen.get(knob.key) is not None:
+            point[knob.key] = chosen[knob.key]
+    return point or None
+
+
+def _save_best_point(detection, caps, result, outdir: str, priority: str,
+                     assume_yes: bool = False) -> Optional[Dict[str, Any]]:
+    """Save the run's recommended point, only after a clean finished run.
+
+    This is never called automatically.  A winner is saved only when the user
+    asked for it (``--save`` or the ``save`` subcommand), the run finished
+    without a stop reason, and the originals were verified as restored.  The
+    point is written afterwards and confirmed with a read-back; on failure the
+    originals are restored again.
+    """
+    if result.code != 0 or result.stop_reason:
+        reason = result.stop_reason or result.message or f"exit code {result.code}"
+        log(f"  not saving: the run did not finish cleanly ({reason})")
+        return None
+    if not result.restored or result.restore_error:
+        reason = result.restore_error or "the original settings were not restored"
+        log(f"  not saving: {reason}")
+        return None
+    if not result.results:
+        log("  not saving: the run has no usable measurement")
+        return None
+
+    point = _point_from_result(caps, result, priority)
+    if not point:
+        log("  not saving: no usable point to save")
+        return None
+    adapter = detection.adapter
+    if adapter is None:
+        log("  not saving: no live connection to the miner")
+        return None
+
+    label = _describe_point(point, caps)
+    if not assume_yes:
+        note(f"The run finished cleanly. Save {label} to {detection.target}?")
+        note("  The miner is back on its original settings right now.")
+        if not _confirm("  Save this point? [y/N] "):
+            log("  not saved - the originals stay in place")
+            return None
+
+    ok, problem = _apply_verified(adapter, caps, point, result.original)
+    if not ok:
         _record_saved(outdir, None, label, problem)
         return {"point": None, "label": label, "error": problem}
 
@@ -496,10 +549,12 @@ def _run_detection(detection: detect_mod.Detection, settings: Dict[str, Any], ar
         _json_print(device_config(detection, settings, planner).get("sweep_plan"))
         return 0
 
-    if not args.yes:
+    save_wanted = bool(getattr(args, "save", False) or getattr(args, "yes_save", False))
+    if not getattr(args, "yes", False):
+        tail = (" A winning point is saved only if you confirm it at the end."
+                if save_wanted else " Nothing is saved: the miner keeps its originals.")
         note(f"About to write {planner.preview().get('points', 0)} setting(s) to "
-             f"{detection.target}. The originals are restored while it runs, and the "
-             f"most efficient point is saved at the end.")
+             f"{detection.target}. The originals are restored while it runs.{tail}")
         if not _confirm("  Continue? [y/N] "):
             log("cancelled - nothing was written")
             return 0
@@ -514,13 +569,17 @@ def _run_detection(detection: detect_mod.Detection, settings: Dict[str, Any], ar
         outdir=outdir,
         planner=planner,
         priority=args.priority,
-        keep=args.keep,
         force=args.force,
         stop_file=getattr(args, "stop_file", "") or "",
     )
     result = engine.run()
 
-    saved = _save_best_point(detection, caps, result, outdir, args.priority)
+    saved = None
+    if save_wanted:
+        saved = _save_best_point(
+            detection, caps, result, outdir, args.priority,
+            assume_yes=bool(getattr(args, "yes_save", False)),
+        )
 
     ctx = {
         "detection": detection,
@@ -598,7 +657,6 @@ def cmd_resume(args) -> int:
         outdir=outdir,
         planner=planner,
         priority=args.priority or previous.get("priority") or "efficiency",
-        keep=args.keep,
         force=args.force,
         stop_file=getattr(args, "stop_file", "") or "",
     )
@@ -613,7 +671,12 @@ def cmd_resume(args) -> int:
 
     result = engine.run()
     priority = args.priority or previous.get("priority") or "efficiency"
-    saved = _save_best_point(detection, caps, result, outdir, priority)
+    saved = None
+    if getattr(args, "save", False) or getattr(args, "yes_save", False):
+        saved = _save_best_point(
+            detection, caps, result, outdir, priority,
+            assume_yes=bool(getattr(args, "yes_save", False)),
+        )
     ctx = {
         "detection": detection,
         "caps": caps,
@@ -628,6 +691,122 @@ def cmd_resume(args) -> int:
     if paths.get("html") and getattr(args, "open", True):
         _open_file(paths["html"])
     return result.code
+
+
+def cmd_save(args) -> int:
+    """Save the recommended point of a *finished* run.  Explicit opt-in only.
+
+    Re-reads the run folder, refuses anything that did not finish cleanly or
+    did not prove the originals were restored, re-detects the miner, checks the
+    point against the limits the firmware declares *now*, and makes the user
+    confirm before writing.  On a failed read-back the originals are restored.
+    """
+    outdir = os.path.abspath(args.dir)
+    run_path = os.path.join(outdir, "run.json")
+    if not os.path.exists(run_path):
+        log(f"no run.json in {outdir} - there is no finished run to save")
+        return 2
+    try:
+        with open(run_path, "r", encoding="utf-8") as fh:
+            previous = json.load(fh)
+    except (OSError, ValueError) as exc:
+        log(f"cannot read {run_path}: {exc}")
+        return 2
+    if not isinstance(previous, dict):
+        log(f"{run_path} is not a run record")
+        return 2
+
+    stop_reason = str(previous.get("stop_reason") or "")
+    if stop_reason:
+        log(f"REFUSED: the run stopped early ({stop_reason}) - nothing will be saved")
+        return 2
+    if str(previous.get("status") or "") != "finished":
+        log(f"REFUSED: the run is marked {previous.get('status')!r}, not finished")
+        return 2
+    if previous.get("restored") is not True:
+        log("REFUSED: the run never confirmed the original settings were restored")
+        return 2
+    if previous.get("restore_error"):
+        log(f"REFUSED: {previous['restore_error']}")
+        return 2
+
+    target = str(previous.get("ip") or "")
+    if not target:
+        log("run.json has no IP - cannot save")
+        return 2
+    results = [row for row in (previous.get("results") or []) if isinstance(row, dict)]
+    priority = args.priority or str(previous.get("priority") or "efficiency")
+
+    settings = _load(args.config)
+    detection = detect_mod.detect(
+        target,
+        user=args.user,
+        password=args.password,
+        timeout=args.timeout,
+        settings=settings,
+    )
+    if not detection.programmable or not detection.capabilities:
+        print_detection(detection)
+        return _refuse(detection)
+    caps = detection.capabilities
+
+    try:
+        chosen = report.choose(results, priority)
+    except Exception:
+        chosen = None
+    if not chosen:
+        log("REFUSED: the saved run has no usable point to save")
+        return 2
+
+    point: Dict[str, Any] = {}
+    for knob in caps.writable_knobs:
+        if chosen.get(knob.key) is None:
+            continue
+        try:
+            value = float(chosen[knob.key])
+        except (TypeError, ValueError):
+            log(f"REFUSED: {knob.label} in the run is not a number")
+            return 2
+        allowed = [float(item) for item in (knob.values or [])]
+        if allowed and value not in allowed:
+            log(f"REFUSED: {knob.label} {value:g} is not one of the values this "
+                "miner declares now - re-run the sweep")
+            return 2
+        if value < float(knob.minimum) or value > float(knob.maximum):
+            log(f"REFUSED: {knob.label} {value:g} is outside the firmware's "
+                f"declared range {knob.minimum:g}-{knob.maximum:g}")
+            return 2
+        point[knob.key] = value
+    if not point:
+        log("REFUSED: none of the run's knobs exist on this miner now")
+        return 2
+
+    try:
+        original = detection.adapter.snapshot()
+    except Exception as exc:
+        log(f"REFUSED: cannot read the current settings: {exc}")
+        return 2
+    if not original:
+        log("REFUSED: the miner reported no current settings to fall back to")
+        return 2
+
+    label = _describe_point(point, caps)
+    print_detection(detection)
+    note(f"About to save {label} to {detection.target}.")
+    note(f"current settings: {_describe_point(original, caps)}")
+    for line in detection.warnings:
+        note(f"  ! {line}")
+    if not args.yes and not _confirm("  Write this point? [y/N] "):
+        log("cancelled - nothing was written")
+        return 0
+
+    ok, problem = _apply_verified(detection.adapter, caps, point, original)
+    if not ok:
+        _record_saved(outdir, None, label, problem)
+        return 2
+    log(f"saved to the miner: {label} (read back and confirmed)")
+    _record_saved(outdir, point, label, "")
+    return 0
 
 
 def _parse_ports(text: str) -> List[int]:
@@ -841,18 +1020,29 @@ def cmd_discover(args) -> int:
         log("none of the selected miners can be swept - see the reasons above.")
         return 5
 
-    if not args.yes:
-        note(
-            f"{len(sweepable)} miner(s) can be swept. This writes settings, takes "
-            "a while, and restores the originals afterwards, then saves each miner's "
-            "most efficient point."
-        )
-        if not _confirm("  Sweep now? [y/N] "):
-            log("sweeps skipped - nothing was changed")
+    if len(sweepable) == 1 and args.yes:
+        approved = list(sweepable)
+    else:
+        approved = []
+        if len(sweepable) > 1:
+            note(
+                f"{len(sweepable)} miners can be swept. Each one needs its own "
+                "approval - there is no unattended multi-miner sweep."
+            )
+        for detection in sweepable:
+            note(f"{detection.target}: this writes settings, takes a while, and "
+                 "restores the originals afterwards. A winning point is never "
+                 "saved automatically.")
+            if _confirm(f"  Sweep {detection.target}? [y/N] "):
+                approved.append(detection)
+            else:
+                log(f"  skipped {detection.target} - nothing was changed on it")
+        if not approved:
+            log("no sweep approved - nothing was changed")
             return 0
 
     worst = 0
-    for detection in sweepable:
+    for detection in approved:
         run_args = argparse.Namespace(
             config=args.config,
             plan=args.plan,
@@ -862,11 +1052,13 @@ def cmd_discover(args) -> int:
             samples=args.samples,
             outdir=None,
             yes=True,
-            keep=args.keep,
+            save=bool(getattr(args, "save", False)),
+            yes_save=bool(getattr(args, "yes_save", False)),
             force=args.force,
             quiet=False,
             dry_run=False,
             open=False,
+            stop_file="",
         )
         banner(f"SWEEPING {detection.target}")
         code = _run_detection(detection, settings, run_args)
@@ -886,7 +1078,8 @@ def cmd_web(args) -> int:
     note(f"network report : {report}")
     if not os.path.isfile(report):
         note("  ! no report there yet - run Find-Miners.bat or 'python sweetspot.py discover'")
-    note("sweeps         : Start on a miner page (CLI window, confirmation, restore, save best)")
+    note("sweeps         : Start on a miner page (CLI window, confirmation, restore; "
+         "saving is a separate step)")
     print("=" * 70, flush=True)
     return webui_mod.serve(
         host=host,
@@ -973,7 +1166,8 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--all", action="store_true",
                           help="do not ask which miner - use every one that was found")
     discover.add_argument("--yes", "-y", action="store_true",
-                          help="sweep without asking again")
+                          help="skip the confirmation only when exactly one miner "
+                               "is selected (multiple miners always need approval)")
     discover.add_argument("--show-unknown", action="store_true",
                           help="also list the devices that answered but are not miners")
     discover.add_argument("--html", nargs="?", const=discover_mod.DEFAULT_HTML, default=None,
@@ -996,7 +1190,11 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--settle", type=float)
     discover.add_argument("--measure", type=float)
     discover.add_argument("--samples", type=int)
-    discover.add_argument("--keep", action="store_true")
+    discover.add_argument("--save", action="store_true",
+                          help="after a clean run, ask whether to save the winning point")
+    discover.add_argument("--yes-save", action="store_true",
+                          help="save the winning point without the final prompt "
+                               "(implies --save; never used automatically)")
     discover.add_argument("--force", action="store_true")
     discover.add_argument("--json", action="store_true", help="print the discovery as JSON and stop")
     discover.set_defaults(func=cmd_discover)
@@ -1015,7 +1213,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--stop-file", metavar="PATH",
                      help="stop cleanly when this file appears (restores the originals)")
     run.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
-    run.add_argument("--keep", action="store_true", help="leave the last tested setting applied")
+    run.add_argument("--save", action="store_true",
+                     help="after a clean run, ask whether to save the winning point "
+                          "(nothing is saved automatically)")
+    run.add_argument("--yes-save", action="store_true",
+                     help="save the winning point without the final prompt "
+                          "(implies --save; never used automatically)")
     run.add_argument("--force", action="store_true", help="sweep even with no pool work")
     run.add_argument("--dry-run", action="store_true", help="print the plan and exit")
     run.add_argument("--quiet", action="store_true", help="skip the detection and plan output")
@@ -1037,7 +1240,11 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--measure", type=float)
     resume.add_argument("--samples", type=int)
     resume.add_argument("--yes", "-y", action="store_true")
-    resume.add_argument("--keep", action="store_true")
+    resume.add_argument("--save", action="store_true",
+                        help="after a clean run, ask whether to save the winning point")
+    resume.add_argument("--yes-save", action="store_true",
+                        help="save the winning point without the final prompt "
+                             "(implies --save; never used automatically)")
     resume.add_argument("--force", action="store_true")
     resume.add_argument("--log", metavar="PATH",
                         help="also write console output to this file (per-run live log)")
@@ -1047,6 +1254,21 @@ def build_parser() -> argparse.ArgumentParser:
                         help="do not open the HTML report when the run finishes "
                              "(it opens by default)")
     resume.set_defaults(func=cmd_resume)
+
+    save = sub.add_parser(
+        "save",
+        help="save a finished run's winning point (separate, explicit step)",
+    )
+    save.add_argument("--dir", required=True, help="results folder of a finished run")
+    save.add_argument("--config", dest="config", default=argparse.SUPPRESS,
+                      help="path to config.json (default: next to this script)")
+    save.add_argument("--user")
+    save.add_argument("--password")
+    save.add_argument("--timeout", type=float, default=6.0)
+    save.add_argument("--priority", choices=["efficiency", "hashrate"])
+    save.add_argument("--yes", "-y", action="store_true",
+                      help="do not ask for the final confirmation")
+    save.set_defaults(func=cmd_save)
 
     web = sub.add_parser(
         "web",
@@ -1071,6 +1293,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    # Double-clicking the Windows EXE opens the web console by default.
+    if argv is None and len(sys.argv) == 1:
+        argv = ["web", "--open"]
     args = build_parser().parse_args(argv)
     log_path = str(getattr(args, "log", "") or "")
     handle = None

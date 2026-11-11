@@ -1,15 +1,20 @@
 # Universal Miner Sweet-Spot Finder
 
-Point it at **any** miner on your network. It works out what firmware is
-running, decides whether that firmware is **open source and programmable**,
-reads the firmware's *own* lowest/highest frequency, voltage or power settings,
-then sweeps them and reports the most efficient setting it measured.
+Point it at a miner on your network. It works out what firmware is running,
+decides whether that firmware is **open source and programmable**, reads the
+firmware's *own* lowest/highest frequency, voltage or power settings, then
+sweeps them and reports the most efficient setting it measured.
 
 If the firmware is closed source, it says so and refuses to touch the miner.
 
 Nothing is guessed and nothing is hard-coded per model: the limits come from
-the firmware itself, so the same tool works on a Bitaxe, a NerdQAxe, a
+the firmware itself. The same adapter code covers a Bitaxe, a NerdQAxe, a
 BraiinsOS Antminer, or anything else with an open, documented API.
+
+Writes are fail-closed. A real device is **read-only until its exact
+manufacturer / model / hardware-revision / firmware identity is listed in
+`support.verified`**; the shipped list is empty on purpose. Run `scan` first:
+its report says whether that exact device is writable, and why.
 
 ---
 
@@ -62,9 +67,10 @@ python -m PyInstaller --onefile --name Universal-Miner-Sweetspot ^
 4. Read the detection screen. It shows the firmware, whether it is open source,
    and the limits the firmware declares.
 
-5. Say `y` to sweep. Walk away. Your original settings are restored while it
-   runs, the most efficient point it measured is saved on the miner at the end,
-   and its HTML report opens automatically.
+5. Say `y` to sweep. Your original settings are restored when it finishes, and
+   its HTML report opens automatically. Nothing is applied to the miner: to use
+   the measured winner, run with `--save` (or press **Save best point** in the
+   console) and confirm it explicitly.
 
 Three more helpers:
 
@@ -73,7 +79,7 @@ Three more helpers:
 | `Find-Miners.bat` | Scans the local network, lists every miner with its firmware, writes `network-report.html`, and lets you pick one. Read-only. |
 | `Open-Console.bat` | Starts the local web console in the background and opens it in your browser, then closes its own window. The server keeps running with no window; a startup error keeps the window open with the end of `console-server.log`. `console.bat` is an alias. Click a miner's IP to see its sweet-spot page, start or stop a sweep, and open the report. |
 | `Scan-Miner.bat` | Read-only. Detects one miner's firmware and prints its limits. Changes nothing. |
-| `Run-Multiple-Miners.bat` | Scan several IPs at once, then sweep each programmable one in turn. |
+| `Run-Multiple-Miners.bat` | Scan several IPs, then ask about each programmable one in turn. There is no unattended multi-miner sweep and nothing is saved automatically. |
 
 Prefer the command line? Same thing:
 
@@ -99,6 +105,26 @@ python sweetspot.py run  192.168.0.154          # sweep (asks first)
 The "refused" cases are not a bug. A closed-source firmware has no documented,
 safe way to change its limits, so there is nothing this tool could honestly
 discover or safely write.
+
+Open source and programmable is necessary but not sufficient. A device is
+writable only when its **complete identity** - `manufacturer`, `model`,
+`hardware_revision` and `firmware` - exactly matches an entry in
+`config.json` → `support.verified` (case-insensitive, no partial matches). The
+shipped `verified` list is **empty on purpose**, so every real device starts
+read-only until you add the exact combination you have checked yourself:
+
+```jsonc
+"support": {
+  "verified": [
+    { "manufacturer": "Bitaxe", "model": "gamma",
+      "hardware_revision": "v2.0", "firmware": "v2.15.1" }
+  ]
+}
+```
+
+An incomplete identity is reported as unknown and is also read-only. The only
+way a real device becomes writable is an explicit exact-identity entry - never a
+shared model name, a similar ASIC, or a firmware version prefix.
 
 ---
 
@@ -140,7 +166,7 @@ same read-only detection as `scan`, then asks whether to sweep it.
 | `--probe-timeout N` | Per-port connect timeout while searching (default 0.35 s). |
 | `--workers N` | Parallel connections (default 128). |
 | `--all` | Skip the picker and use every miner found. |
-| `--yes` | Sweep without asking again. Combine with `--all` for hands-off runs. |
+| `--yes` | Skip the sweep prompt only when exactly one miner is selected. A multi-miner selection is always confirmed one miner at a time. |
 | `--show-unknown` | Also list devices that answered but are not miners. |
 | `--html [PATH]` | Write a browser-viewable report. Default `network-report.html` next to `sweetspot.py`. |
 | `--no-html` | Do not write the HTML report. |
@@ -210,9 +236,15 @@ python sweetspot.py run 192.168.0.154 --dry-run
 | `--priority efficiency` | Recommend the lowest J/TH (cheapest to run). **Default.** |
 | `--priority hashrate` | Recommend the highest TH/s. |
 | `--settle N` / `--measure N` / `--samples N` | Override the timing per point. |
-| `--yes` | Do not ask for confirmation. |
-| `--keep` | Leave the last tested setting applied instead of restoring. |
+| `--yes` | Do not ask for the sweep confirmation. |
+| `--save` | After a clean run, ask whether to save the most efficient point. Default: save nothing. |
+| `--yes-save` | Save the most efficient point after a clean run without the save prompt. `--yes` alone never saves. |
 | `--force` | Sweep even when the miner has no pool work. |
+
+A run only recommends. It never writes a winner unless you pass `--save` and
+confirm, or run `sweetspot.py save --dir <run folder>` later. A run that was
+stopped, hit a safety guard, errored, or could not verify its restore can never
+be saved.
 | `--dry-run` | Print the plan and exit; nothing is written. |
 | `--outdir DIR` | Write results somewhere other than `runs/<ip>_<timestamp>`. |
 | `--no-open` | Do not open `report.html` when the run finishes. It opens by default. |
@@ -285,17 +317,20 @@ console on another host.
   run lock, `console.log` and a stop file. It does **not** open a console
   window: the server itself has no visible window, and the CLI's output
   streams into the **Sweet Spot run log** on the page. Nothing is written by the
-  web process itself. If the miner is offline, read-only, needs a login, or a run
-  is already active, the page explains why in the run bar instead of silently
-  disabling the button. `overclockEnabled = 0` does **not** block Start: tested
-  v2.15 firmware still applies the values with the flag off, and every point is
-  verified after it settles, so a firmware that really ignores a write stops the
-  run instead of producing bad data. When a run finishes on its own, the CLI
-  saves the most efficient point on the miner (read back and confirmed) and the
-  page opens its report automatically.
+  web process itself. If the miner is offline, read-only, fails the support
+  policy, needs a login, or a run is already active, the page explains why in
+  the run bar instead of silently disabling the button. `overclockEnabled = 0`
+  blocks Start: the firmware has locked frequency/voltage changes, so no sweep
+  is attempted. When a run finishes on its own, the page opens its report
+  automatically - but the winner is **not** applied.
+- **Save best point** is shown only when the last run finished cleanly, restored
+  its originals and measured a usable point. It asks for the browser's
+  `confirm()`, then calls `sweetspot.py save`, which re-reads the miner,
+  revalidates the point against the firmware's current limits, applies it and
+  reads it back. A stopped, failed or unverified run can never be saved.
 - **Stop** writes the stop file. The engine finishes the current step, restores
   the original settings, writes `report.html`, and releases the lock. A stopped
-  run does **not** save its best point - only a run that finishes on its own does.
+  run does **not** save its best point - nothing is saved automatically, ever.
 - **Open report** always opens `/report/<ip>`. A finished run serves its
   `report.html`; a missing report shows a page that says why and links back.
 - The **Sweet Spot run log** polls `/log/<ip>` every 2 s while a run is active
@@ -311,8 +346,10 @@ console on another host.
   freshness stamp on the page is a new firmware read. A field the firmware does
   not report is shown as unavailable, never as zero.
 - The page keeps the CSRF token, same-origin check, allow-listed POST routes,
-  and loopback-only default bind. `/start` and `/stop` are the only write
-  routes, and both act through the CLI's existing snapshot/guard/restore path.
+  and loopback-only default bind. `/start`, `/stop` and `/save` are the only
+  POST routes. `/save` acts only after the browser confirmation and reuses the
+  same re-detect / validate / apply / read-back / restore-on-failure path as the
+  CLI; `/start` and `/stop` use the existing snapshot/guard/restore path.
 
 A `run.json` left at `status: running` with no live console process is shown as
 **interrupted**, never as an active run. It also refuses to invent numbers. If
@@ -368,8 +405,10 @@ For every point in the plan:
 
 1. Apply the setting through the firmware's own API.
 2. Check the device really applied it (a large mismatch aborts on the first point).
-3. Wait for it to **settle** (150 s default, 300 s on BraiinsOS).
-4. **Measure** for 180 s (three minutes), sampling 6 times, averaging the settled part.
+3. Wait for it to **settle** (60 s in the shipped `config.json`, 300 s on
+   BraiinsOS; the code fallback when the key is missing is 150 s).
+4. **Measure** for 180 s (three minutes), sampling 6 times, averaging the settled
+   part (300 s on BraiinsOS).
 5. Record TH/s, watts, J/TH, ASIC temp, VR temp, fan rpm, hardware error %.
 6. Stop immediately if a safety guard trips.
 
@@ -385,14 +424,18 @@ not a factory reset.
 | VR temperature | 87 C | stop, restore, report |
 | Hardware errors | 2.0 % | stop, restore, report |
 | Hashrate present | required | never sweep a miner that is idle |
+| Missing telemetry | required | refuse before the first write (no ASIC temp, power or hashrate = no sweep) |
 | Offline points | 2 | stop after two unreachable points |
 | Recovery wait | 300 s | how long to wait for a rebooting miner |
+| Power draw above `maxPower` | `power_policy: "stop"` | stop, restore, report (102% tolerance) |
+| Exact identity | `support.verified` | unknown or unlisted device is read-only |
 
 Guards are checked *during* the settle and measure phases, not just at the end
 of a point.
 
 A crash or Ctrl-C still leaves `sweep.csv` and `run.json` on disk, and the
-`finally` block still restores the original settings.
+`finally` block still restores the original settings. Such a run can never be
+saved: `save` only accepts a finished run whose restore was verified.
 
 ### Disk space
 
@@ -433,7 +476,7 @@ runs\<IP>_<date>_<time>\
 `FINAL_RECOMMENDATION.txt` contains the recommended setting, the declared
 limits it came from, the max-hashrate alternative, the full sorted table, and a
 ready-to-paste hint for applying the winner (or a line saying it is already
-applied, after a finished run).
+applied, after you explicitly saved it).
 
 `report.html` shows the same thing as cards plus a sortable-looking table.
 
@@ -504,7 +547,7 @@ to the defaults in `minerscan/settings.py`.
     "power_policy": "stop"     // or "record": keep over-cap points and continue
   },
   "timing": {
-    "settle_time_seconds": 150,
+    "settle_time_seconds": 60,
     "measure_time_seconds": 180,
     "samples_per_point": 6,
     "guard_poll_seconds": 10,
@@ -516,7 +559,7 @@ to the defaults in `minerscan/settings.py`.
   },
   "plan": {
     "mode": "auto",            // or "grid"
-    "max_points": 60,          // 0 = no cap (every combination in the window)
+    "max_points": 24,          // 0 = no cap (every combination in the window)
     "coarse_voltage_points": 6,
     "frequency_points": 12
   },
@@ -525,23 +568,25 @@ to the defaults in `minerscan/settings.py`.
     "frequency_ceiling": 1000, // and above this
     "voltage_floor": 1100,
     "voltage_ceiling": 1300,
-    "max_frequency_points": 12,
-    "max_voltage_points": 8,
-    "frequency_fallback": [525, 550, 575, 600, 625, 650, 675, 700, 725, 750,
-                           775, 800, 825, 850, 875, 900, 925, 950, 975, 1000],
-    "voltage_fallback":   [1100, 1150, 1200, 1250, 1300]
+    "max_frequency_points": 8,
+    "max_voltage_points": 6
   },
   "braiinsos": {
     "power_floor_w": 300,
     "power_ceiling_w": 4000,
     "power_step_w": 100,
     "max_power_points": 10
+  },
+  "support": {
+    "verified": []             // exact identities allowed to be written; empty = read-only
   }
 }
 ```
 
-The `*_fallback` lists are only used when the firmware does not enumerate its
-own options, which normal AxeOS builds do.
+There are no fallback frequency or voltage lists. If the firmware does not
+declare usable `frequencyOptions` / `voltageOptions`, the adapter refuses the
+device instead of inventing values. The same applies to a BraiinsOS miner whose
+constraints do not declare a valid power-target minimum and maximum.
 
 The window is a request, not a promise: every planned point is an option the
 firmware itself declares, clipped to the window. A board whose own minimum is
@@ -550,11 +595,12 @@ For example, the QAXE at `192.168.0.121` declares 500-1000 MHz and 1120-1400 mV
 (absolute minimum 1050 mV), so its sweep covers 525-1000 MHz but its voltage
 stage starts at 1120 mV even though the tool's floor is 1100 mV.
 
-When the firmware's own list stops below the window (the Bitaxe Gammas advertise
-only 625-690 MHz and 1250 mV, yet one is already running above its own list),
-the grid is extended upward to the ceiling with the firmware's own step - 25 MHz
-and 50 mV on a Gamma - never downward below the board's minimum. Every write is
-read back, and the run stops if the firmware ignores a value.
+The grid is never extended beyond the firmware's own list. When the declared
+list stops below the window (for example a Gamma advertising 625-690 MHz), the
+sweep simply tops out at the firmware's own maximum. Firmware-declared values
+below the tool's floor or above its ceiling are dropped, and the report says how
+many. The tool never guesses that a board "probably" accepts a higher frequency
+or voltage.
 
 Use a different file with `--config path\to\file.json`, before or after the
 subcommand.
@@ -622,7 +668,10 @@ python tools/selftest.py --full   # also tests reboot recovery
 It checks detection for every supported family, network discovery (open-source
 and closed-source miners), the HTML network report, the auth and closed-source
 refusals, capability discovery, a full sweep, restore, resume, the safety guard,
-report generation, and the CLI exit codes. Exit code 0 means everything passed.
+report generation, the CLI exit codes, and the fail-closed gates (exact-identity
+support allowlist, missing telemetry, overclock lock, baseline faults,
+firmware-declared limits, explicit save, and per-miner approval). Exit code 0
+means everything passed.
 
 ---
 
@@ -669,8 +718,14 @@ tools/
 - A miner that is already unstable will not get better from being swept.
 - Restoring the original settings is automatic, but check the report's
   "restored" line - if it failed, put your settings back by hand.
-- A run that finishes on its own then saves the most efficient point it measured
-  (the report's "saved" line names it) and opens its HTML report. A run you stop
-  early restores the originals and saves nothing.
+- Nothing is applied automatically. A clean run only measures, restores and
+  recommends, then opens its HTML report. To apply the winner, pass `--save`
+  (or `--yes-save`) when starting the run, press **Save best point** in the
+  console and confirm, or run `sweetspot.py save --dir <run folder>`. A run that
+  was stopped, hit a safety guard, errored, or could not verify its restore can
+  never be saved.
+- Devices are read-only until their exact identity is in `support.verified`
+  (see "Which firmwares are supported?"). This is deliberate: unknown hardware
+  and firmware are never written to.
 - Do not run a sweep during a heatwave, on a miner with a failing fan, or on a
   power supply you do not trust.

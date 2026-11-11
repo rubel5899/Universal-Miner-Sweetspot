@@ -33,16 +33,18 @@ echo.
 echo ============================================================
 echo Review the detection output above. Miners that are not open
 echo source or not programmable will be skipped automatically.
+echo Each miner is confirmed separately; there is no unattended
+echo multi-miner sweep and no winning point is saved automatically.
 echo ============================================================
-set /p GO=Sweep all programmable miners now? [y/N]:
+set /p GO=Sweep the programmable miners one by one now? [y/N]:
 if /i not "%GO%"=="y" goto :end
 
 for %%A in (%LIST%) do (
   echo.
   echo ############################################################
-  echo #  Sweeping %%A
+  echo #  Sweeping %%A  - confirm this miner when asked
   echo ############################################################
-  %PY% sweetspot.py run %%A --yes
+  %PY% sweetspot.py run %%A
 )
 
 echo.
