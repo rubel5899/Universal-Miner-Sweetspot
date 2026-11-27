@@ -289,12 +289,15 @@ class UrlPropagationTests(unittest.TestCase):
             else:
                 webui._wifi_name = old_wifi
 
-    def test_browser_host_maps_wildcards_to_loopback(self):
+    def test_browser_host_accepts_loopback_only(self):
         webui = _webui()
         self.assertTrue(hasattr(webui, "browser_host"))
-        self.assertEqual(webui.browser_host("0.0.0.0"), "127.0.0.1")
-        self.assertEqual(webui.browser_host("::"), "127.0.0.1")
+        self.assertEqual(webui.browser_host("127.0.0.1"), "127.0.0.1")
         self.assertEqual(webui.browser_host("::1"), "localhost")
+        for host in ("0.0.0.0", "::", "*"):
+            with self.subTest(host=host):
+                with self.assertRaises(ValueError):
+                    webui.browser_host(host)
 
     def test_open_browser_records_actual_url(self):
         webui = _webui()

@@ -46,12 +46,14 @@ import time
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import brand
+from . import console_state
 from . import detect as detect_mod
 from . import minerlog
+from . import qr as qr_mod
 from . import report as report_mod
 from . import sweep
 from .settings import axeos_limits
@@ -67,9 +69,21 @@ ROOT = os.environ.get("SWEETSPOT_HOME") or os.path.dirname(HERE)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
-#: The interface ``serve()`` actually bound to, so the page can tell whether the
-#: LAN URL in the phone card is reachable or only this computer is.
+#: The console owns miner-control routes, so it must never listen on a network
+#: interface.  Only these loopback names/addresses are accepted.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+#: The interface and port ``serve()`` actually bound to.  Pages use these, not
+#: the requested port, so every generated link follows a fallback port.
 BOUND_HOST = DEFAULT_HOST
+BOUND_PORT = 0
+#: Number of consecutive ports tried before the OS-assigned port 0.  This is a
+#: module value for tests and can be overridden per process with the
+#: ``SWEETSPOT_PORT_FALLBACK_COUNT`` environment variable.
+PORT_FALLBACK_COUNT = 8
+SERVER_IDENTITY = "SweetspotConsole/1.0"
+#: Optional hook set by ``sweetspot.py`` so a frozen EXE can show a message box
+#: when no console window is available.
+startup_error_hook: Optional[Callable[[str], None]] = None
 REPORT_NAME = "network-report.html"
 RUNS_DIR = os.path.join(ROOT, "runs")
 DEVICES_DIR = os.path.join(ROOT, "devices")
@@ -243,26 +257,24 @@ def _wifi_name() -> str:
 
 
 def _qr_svg(text: str) -> str:
-    """Inline SVG QR code when OpenCV is available; empty string otherwise.
+    """Inline SVG QR code, built with no third-party packages.
 
-    OpenCV is an optional extra on this machine, never a requirement: the
-    phone card still shows the full link when it cannot build the code.
+    The encoder lives in ``minerscan.qr`` so it also works in the frozen
+    EXE, where OpenCV is not bundled.  Returns an empty string only if the
+    text is too long to fit a QR code; the phone card still shows the link.
     """
     try:
-        import cv2  # type: ignore
-
-        matrix = cv2.QRCodeEncoder_create().encode(text)
+        matrix = qr_mod.matrix_for(text)
     except Exception:
         return ""
-    try:
-        rows, cols = int(matrix.shape[0]), int(matrix.shape[1])
-        cells: List[str] = []
-        for y in range(rows):
-            for x in range(cols):
-                if int(matrix[y, x]) < 128:
-                    cells.append(f"M{x} {y}h1v1h-1z")
-    except Exception:
+    if not matrix:
         return ""
+    rows, cols = len(matrix), len(matrix[0])
+    cells: List[str] = []
+    for y, row in enumerate(matrix):
+        for x, dark in enumerate(row):
+            if dark:
+                cells.append(f"M{x} {y}h1v1h-1z")
     if not cells:
         return ""
     return (
@@ -3731,45 +3743,36 @@ def live_script() -> str:
 
 
 def phone_card(ip: str, host_header: str = "") -> str:
-    """The "open on your phone" card for the miner page.
+    """The local-only quick-link card for the miner page.
 
-    The address is built from the request's own port and this machine's LAN
-    address, never from a hard-coded IP, so it stays correct when the console
-    moves to another port or network.  The QR code is optional: without
-    OpenCV the card still shows the full clickable address.
+    The console is loopback-only, so the address always points at 127.0.0.1
+    and only the port follows the request.  No LAN address is advertised.  The
+    QR code is built in-process with no third-party packages.
     """
-    port = DEFAULT_PORT
-    host_name = ""
+    port = BOUND_PORT or DEFAULT_PORT
     header = (host_header or "").strip()
     if header:
         split = urlsplit("//" + header)
         try:
-            port = split.port or DEFAULT_PORT
+            port = split.port or BOUND_PORT or DEFAULT_PORT
         except ValueError:
-            port = DEFAULT_PORT
-        host_name = split.hostname or ""
-    address = _lan_ip() or host_name or DEFAULT_HOST
-    url = f"http://{address}:{port}/miner/{ip}"
-    ssid = _wifi_name()
+            port = BOUND_PORT or DEFAULT_PORT
+    url = f"http://{DEFAULT_HOST}:{port}/miner/{ip}"
     qr = _qr_svg(url)
-    lan_on = BOUND_HOST not in ("127.0.0.1", "localhost", "::1")
-    card_class = "phonecard" if lan_on else "phonecard off"
-    ssid_html = (f'<span class="pc-ssid">{esc(ssid)}</span>' if ssid
-                 else '<span class="pc-ssid">same LAN</span>')
-    warn = ("" if lan_on else
-            '<div class="pc-warn"><b>LAN link is off.</b> Restart the console with '
-            '<code>python sweetspot.py web --host 0.0.0.0</code> and this address '
-            'will open from the phone.</div>')
+    warn = (
+        '<div class="pc-warn"><b>Local computer only.</b> This console is bound '
+        'to the loopback interface; miner controls are not exposed to other '
+        'devices on the network.</div>'
+    )
     qr_html = (f'<div class="pc-qr">{qr}</div>' if qr
-               else '<div class="pc-qr empty">QR code needs<br>OpenCV</div>')
+               else '<div class="pc-qr empty">QR unavailable</div>')
     return (
-        f'<section class="{card_class}" aria-label="Open this miner on your phone">'
+        '<section class="phonecard off" aria-label="Open this miner on this computer">'
         f'{qr_html}'
         '<div class="pc-main">'
-        f'<div class="pc-eyebrow"><span class="pc-dot"></span>Open on phone{ssid_html}</div>'
+        '<div class="pc-eyebrow"><span class="pc-dot"></span>Open on this computer</div>'
         f'<a class="pc-url" href="{esc(url)}">{esc(url)}</a>'
-        '<div class="pc-hint">Scan with the phone camera, or open the address on the same '
-        'Wi-Fi.</div>'
+        '<div class="pc-hint">Copy this address into a browser on this computer.</div>'
         f'{warn}'
         '<div class="pc-actions">'
         f'<button class="btn ghost pc-copy" type="button" data-copy="{esc(url)}">Copy link</button>'
@@ -3904,7 +3907,8 @@ def render_missing_report(path: str) -> str:
         "<h1>No network report yet</h1>"
         f"<p><code>{esc(path)}</code> does not exist. Run <code>Find-Miners.bat</code> "
         "(or <code>python sweetspot.py discover</code>) once, then reload this page.</p>"
-        '<p>The console never scans on its own: discovery stays a deliberate action.</p></div>'
+        '<p>The console tries one read-only scan at startup when the report is '
+        'missing; if that failed, the scan above is the way to create it.</p></div>'
     )
     return page("No network report \u00b7 sweet-spot console", body)
 
@@ -4170,7 +4174,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     settings: Dict[str, Any] = {}
     timeout: float = 4.0
-    server_version = "SweetspotConsole/1.0"
+    server_version = SERVER_IDENTITY
     protocol_version = "HTTP/1.1"
     slots = threading.BoundedSemaphore(4)
 
@@ -4255,10 +4259,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return {key: values[0] for key, values in fields.items() if values}
 
     def _same_origin(self) -> bool:
-        origin = self.headers.get("Origin")
+        """Require a present, matching Origin on every miner-control POST.
+
+        Missing Origin used to be treated as safe, which let non-browser
+        clients skip the check.  The console is loopback-only, but the write
+        routes still require an explicit same-origin request.
+        """
+        origin = (self.headers.get("Origin") or "").strip()
         if not origin:
-            return True
-        return urlsplit(origin).netloc == (self.headers.get("Host") or "")
+            return False
+        try:
+            return urlsplit(origin).netloc == (self.headers.get("Host") or "")
+        except ValueError:
+            return False
 
     def _post_route(self) -> None:
         path = urlsplit(self.path).path
@@ -4821,9 +4834,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 class _Tee:
     """Standard output that is also appended to a log file.
 
-    ``Open-Console.bat`` runs the console in the foreground so startup errors
-    stay visible, and sets ``SWEETSPOT_CONSOLE_LOG`` so the same lines are kept
-    in ``console-server.log``.  Without that variable nothing changes.
+    ``Open-Console.bat`` runs the console hidden and sets
+    ``SWEETSPOT_CONSOLE_LOG`` so startup lines are kept in the per-user
+    ``console-startup.log``.  Without that variable nothing changes.
     """
 
     def __init__(self, stream: Any, path: str) -> None:
@@ -4854,18 +4867,104 @@ class _Tee:
                 except Exception:
                     pass
 
+    def close(self) -> None:
+        """Close only this tee's own file handle, never the wrapped stream."""
+        with self._lock:
+            try:
+                self._handle.flush()
+            except Exception:
+                pass
+            try:
+                self._handle.close()
+            except Exception:
+                pass
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self.stream, name)
+
+
+class ConsoleHTTPServer(ThreadingHTTPServer):
+    """Console server that binds first and never shares an occupied port.
+
+    ``HTTPServer`` inherits ``allow_reuse_address = 1``.  On Windows that can
+    let a second listener shadow an existing one, which is exactly how the
+    browser ended up talking to a foreign program.  The console must get an
+    exclusive bind or move to the next port.
+    """
+
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        """Windows: stop 0.0.0.0 from shadowing an occupied loopback port.
+
+        A foreign listener can bind 127.0.0.1 with SO_REUSEADDR.  Without
+        SO_EXCLUSIVEADDRUSE, a later 0.0.0.0 bind succeeds and the browser may
+        still reach the foreign program.  Exclusive bind makes that a normal
+        conflict so bind_console() moves to the next port.
+        """
+        option = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if option is not None:
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, option, 1)
+            except OSError:
+                pass
+        return super().server_bind()
+
+
+def validate_bind_host(host: str) -> str:
+    """Return *host* only when it is a loopback address.
+
+    The web console exposes ``/start``, ``/stop`` and ``/save``.  Binding those
+    routes to a LAN interface would let another device control miners, so every
+    entry point funnels through this check.  Wildcards, hostnames and routable
+    addresses are refused rather than silently rewritten.
+    """
+    value = str(host or "").strip().strip("[]")
+    if value in LOOPBACK_HOSTS:
+        return value
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        address = None
+    if address is not None and address.is_loopback:
+        return value
+    raise ValueError(
+        f"refusing to bind the web console to {host!r}: only loopback addresses "
+        "are allowed because this console can control miners"
+    )
+
+
+def browser_host(host: str) -> str:
+    """Turn a validated bind address into an address a local browser can open."""
+    value = validate_bind_host(host)
+    if value == "::1":
+        return "localhost"
+    return value
+
+
+def open_browser_url(url: str) -> None:
+    """Open *url* and record it for the launchers and tests.
+
+    ``SWEETSPOT_NO_BROWSER=1`` is a test-only switch: the URL is still recorded
+    so double-start and launcher checks work, but no Chrome/Edge tab is opened.
+    """
+    console_state.record_browser_url(url)
+    if os.environ.get("SWEETSPOT_NO_BROWSER", "").strip() == "1":
+        return
+    try:
+        webbrowser.open(url)
+    except Exception as exc:
+        print(f"could not open the browser at {url}: {exc}", flush=True)
 
 
 def _console_identity(host: str, port: int, timeout: float = 1.5) -> str:
     """The ``Server`` header of whatever answers HTTP on *host:port*.
 
-    Empty when nothing answers.  On Windows ``SO_REUSEADDR`` lets a second
-    program bind an address that is already in use, so a plain static server
-    (``python -m http.server 8765``) can keep answering ``/network`` with its
-    own 404 while this console believes it started.  Probing the port turns
-    that silent shadowing into a clear error instead.
+    Empty when nothing answers.  A foreign listener is no longer a reason to
+    die: ``bind_console()`` keeps the socket bound on the next port instead.
+    This probe is used only to recognise an existing Sweet Spot console for
+    double-start and to validate the PID recorded for safe shutdown.
     """
     try:
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
@@ -4883,78 +4982,204 @@ def _console_identity(host: str, port: int, timeout: float = 1.5) -> str:
             pass
 
 
+def find_running_console(host: str, port: int,
+                         state: Optional[Dict[str, Any]] = None,
+                         timeout: float = 1.0) -> str:
+    """Return the URL of an already running console, or an empty string.
+
+    Identity comes from the HTTP ``Server`` header, never from a bare TCP
+    connect and never from the state file alone.  A foreign program on the
+    preferred port therefore does not look like a running console.
+    """
+    candidates: List[str] = []
+    state = state or {}
+    remembered = str(state.get("url") or state.get("browser_url") or "").strip().rstrip("/")
+    if remembered:
+        candidates.append(remembered)
+    if port:
+        candidates.append(f"http://{browser_host(host)}:{port}")
+    seen = set()
+    for url in candidates:
+        if url in seen:
+            continue
+        seen.add(url)
+        parts = urlsplit(url)
+        probe_host = parts.hostname or DEFAULT_HOST
+        try:
+            probe_port = parts.port or port
+        except ValueError:
+            continue
+        if not probe_port:
+            continue
+        if _console_identity(probe_host, probe_port, timeout).startswith("SweetspotConsole"):
+            path = parts.path.rstrip("/")
+            return url if path else f"{url}/network"
+    return ""
+
+
+def bind_console(host: str, requested: int, handler: Any,
+                 allow_port_zero: bool = True,
+                 attempts_out: Optional[List[str]] = None) -> Tuple[ConsoleHTTPServer, int]:
+    """Bind *host* on the requested port, then the next ports, then port 0.
+
+    Every candidate is bound directly and the successful socket is returned
+    still bound, so nothing can take the port between choosing it and serving.
+    Foreign listeners are never stopped or modified.
+    """
+    host = validate_bind_host(host)
+    attempts = attempts_out if attempts_out is not None else []
+    raw_count = os.environ.get("SWEETSPOT_PORT_FALLBACK_COUNT", "").strip()
+    try:
+        count = int(raw_count) if raw_count else int(PORT_FALLBACK_COUNT)
+    except ValueError:
+        count = int(PORT_FALLBACK_COUNT)
+    count = max(0, count)
+    for candidate in range(int(requested), int(requested) + count):
+        if candidate > 65535:
+            break
+        try:
+            httpd = ConsoleHTTPServer((host, candidate), handler)
+        except OSError as exc:
+            attempts.append(f"{host}:{candidate} failed: {exc}")
+            continue
+        actual = int(httpd.server_address[1])
+        attempts.append(f"{host}:{candidate} listening")
+        return httpd, actual
+    if (allow_port_zero
+            and os.environ.get("SWEETSPOT_DISABLE_PORT_ZERO", "").strip() != "1"):
+        try:
+            httpd = ConsoleHTTPServer((host, 0), handler)
+        except OSError as exc:
+            attempts.append(f"{host}:0 failed: {exc}")
+        else:
+            actual = int(httpd.server_address[1])
+            attempts.append(f"{host}:0 assigned port {actual}")
+            return httpd, actual
+    detail = "; ".join(attempts) if attempts else "no candidate ports"
+    raise OSError(f"could not bind the console on {host}:{requested} - {detail}")
+
+
 def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
           settings: Optional[Dict[str, Any]] = None,
-          open_browser: bool = False, timeout: float = 4.0) -> int:
+          open_browser: bool = False, timeout: float = 4.0,
+          on_bound: Optional[Callable[[str], None]] = None) -> int:
     """Run the console until Ctrl+C. Returns a process exit code."""
-    global BOUND_HOST
+    global BOUND_HOST, BOUND_PORT
+    host = validate_bind_host(host)
     BOUND_HOST = host
-    log_path = os.environ.get("SWEETSPOT_CONSOLE_LOG", "").strip()
-    if log_path:
-        try:
-            sys.stdout = _Tee(sys.stdout, log_path)
-            sys.stderr = _Tee(sys.stderr, log_path)
-            print(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] starting console from {ROOT}", flush=True)
-        except OSError as exc:
-            print(f"could not open the console log {log_path} - {exc}", flush=True)
+    BOUND_PORT = 0
+    state = console_state.read_state()
+    previous_stdout, previous_stderr = sys.stdout, sys.stderr
+    tees: List[_Tee] = []
+    try:
+        log_path = os.environ.get("SWEETSPOT_CONSOLE_LOG", "").strip()
+        if log_path:
+            try:
+                folder = os.path.dirname(os.path.abspath(log_path))
+                if folder:
+                    os.makedirs(folder, exist_ok=True)
+                stdout_tee = _Tee(previous_stdout, log_path)
+                stderr_tee = _Tee(previous_stderr, log_path)
+                tees.extend((stdout_tee, stderr_tee))
+                sys.stdout = stdout_tee
+                sys.stderr = stderr_tee
+                print(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] starting console from {ROOT}", flush=True)
+            except OSError as exc:
+                print(f"could not open the console log {log_path} - {exc}", flush=True)
 
-    handler = type(
-        "ConsoleHandlerForRun",
-        (ConsoleHandler,),
-        {"settings": dict(settings or {}), "timeout": max(1.0, float(timeout))},
-    )
-    base = f"http://{host}:{port}"
-
-    # Refuse to start when something else already answers on the port.  Binding
-    # anyway would leave the browser talking to that other program.
-    identity = _console_identity(host, port)
-    for _ in range(2):
-        # A launcher may have just stopped a stale server: give the socket a
-        # moment to close before calling it foreign.
-        if not identity or identity.startswith("SweetspotConsole"):
-            break
-        time.sleep(0.5)
-        identity = _console_identity(host, port)
-    if identity:
-        if identity.startswith("SweetspotConsole"):
-            print(f"the console is already running: {base}/network", flush=True)
+        existing = find_running_console(host, port, state)
+        if existing:
+            print(f"the console is already running: {existing}", flush=True)
             if open_browser:
-                webbrowser.open(f"{base}/network")
+                open_browser_url(existing)
             return 0
-        print(f"port {host}:{port} is already used by a different program.", flush=True)
-        print(f"  it answers with: {identity}", flush=True)
-        print("  that program, not this console, would answer the browser, so the", flush=True)
-        print("  console was not started. Stop it and run this again.", flush=True)
-        print("  a stale static server looks like: python -m http.server 8765", flush=True)
-        print("  Stop-Console.bat stops only this console; it does not free a foreign port.", flush=True)
-        return 2
 
-    try:
-        httpd = ThreadingHTTPServer((host, port), handler)
-    except OSError as exc:
-        print(f"could not listen on {host}:{port} - {exc}", flush=True)
-        print("another program is holding the port; the console was not started.", flush=True)
-        print("pick another port with: python sweetspot.py web --port 8766", flush=True)
-        return 2
-    httpd.daemon_threads = True
-    print("=" * 70, flush=True)
-    print("  SWEET-SPOT CONSOLE", flush=True)
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        print(f"  WARNING: bound to {host} - other machines on the network can read this console.", flush=True)
-    print(f"  network report : {base}/network", flush=True)
-    print(f"  miner console  : {base}/miner/<ip>", flush=True)
-    print(f"  live readings  : {base}/live?ip=<ip>  (auto-refresh)", flush=True)
-    print(f"  firmware log   : {base}/minerlog/<ip>  (miner WebSocket)", flush=True)
-    print("  start / stop   : from a miner page (background CLI, snapshot + restore)", flush=True)
-    print("  Ctrl+C to stop", flush=True)
-    print("=" * 70, flush=True)
-    if open_browser:
-        threading.Timer(0.6, webbrowser.open, args=(f"{base}/network",)).start()
-    try:
-        httpd.serve_forever(poll_interval=0.4)
-    except KeyboardInterrupt:
-        print("\nconsole stopped", flush=True)
+        handler = type(
+            "ConsoleHandlerForRun",
+            (ConsoleHandler,),
+            {"settings": dict(settings or {}), "timeout": max(1.0, float(timeout))},
+        )
+        attempts: List[str] = []
+        try:
+            httpd, actual = bind_console(host, port, handler, attempts_out=attempts)
+        except OSError as exc:
+            message = (f"The console could not start: every candidate port was busy.\n"
+                       f"Requested {host}:{port}. Attempts: {exc}")
+            print(message, flush=True)
+            print("Foreign programs are never stopped. Close one or set "
+                  "SWEETSPOT_PORT_FALLBACK_COUNT higher, then try again.", flush=True)
+            if startup_error_hook is not None:
+                try:
+                    startup_error_hook(message)
+                except Exception:
+                    pass
+            return 2
+
+        BOUND_PORT = actual
+        browser = browser_host(host)
+        base = f"http://{browser}:{actual}"
+        record: Dict[str, Any] = {
+            "pid": os.getpid(),
+            # PyInstaller onefile runs Python in a child of the bootloader.  The
+            # launcher sees the bootloader PID, so both are recorded and either
+            # may prove readiness.
+            "launcher_pid": os.getppid(),
+            "port": actual,
+            "host": browser,
+            "bind_host": host,
+            "url": f"{base}/network",
+            "started": datetime.now().isoformat(timespec="seconds"),
+            "identity": SERVER_IDENTITY,
+            "attempts": list(attempts),
+        }
+        try:
+            console_state.write_state(record)
+        except OSError as exc:
+            print(f"could not record console state in {console_state.state_dir()}: {exc}", flush=True)
+            httpd.server_close()
+            return 2
+
+        print("=" * 70, flush=True)
+        print("  SWEET-SPOT CONSOLE", flush=True)
+        print(f"  requested port : {port}", flush=True)
+        print(f"  actual port    : {actual}", flush=True)
+        if len(attempts) > 1:
+            print(f"  ports tried    : {', '.join(attempts)}", flush=True)
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            print(f"  WARNING: bound to {host} - other machines on the network can read this console.", flush=True)
+        print(f"  network report : {base}/network", flush=True)
+        print(f"  miner console  : {base}/miner/<ip>", flush=True)
+        print(f"  live readings  : {base}/live?ip=<ip>  (auto-refresh)", flush=True)
+        print(f"  firmware log   : {base}/minerlog/<ip>  (miner WebSocket)", flush=True)
+        print("  start / stop   : from a miner page (background CLI, snapshot + restore)", flush=True)
+        print("  Ctrl+C to stop", flush=True)
+        print("=" * 70, flush=True)
+
+        if on_bound is not None:
+            # A missing report may need a slow read-only network scan.  Run it
+            # after the bound socket is already serving, otherwise a second
+            # launcher sees state but no HTTP identity and starts a duplicate.
+            def prepare_report() -> None:
+                try:
+                    on_bound(base)
+                except Exception as exc:
+                    print(f"could not prepare the network report: {exc}", flush=True)
+
+            threading.Thread(target=prepare_report, name="sweetspot-report",
+                             daemon=True).start()
+        if open_browser:
+            open_browser_url(f"{base}/network")
+        try:
+            httpd.serve_forever(poll_interval=0.4)
+        except KeyboardInterrupt:
+            print("\nconsole stopped", flush=True)
+        finally:
+            minerlog.stop_all()
+            httpd.server_close()
+            console_state.clear_state(os.getpid())
+        return 0
     finally:
-        minerlog.stop_all()
-        httpd.server_close()
-    return 0
+        sys.stdout = previous_stdout
+        sys.stderr = previous_stderr
+        for tee in tees:
+            tee.close()

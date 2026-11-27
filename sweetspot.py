@@ -58,12 +58,18 @@ BUNDLE_DIR = getattr(sys, "_MEIPASS", HERE) if FROZEN else HERE
 
 #: Where writable files belong (``runs/``, ``devices/``, the report, config).
 #: Next to the EXE when frozen, next to ``sweetspot.py`` when run from source.
-APP_DIR = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else HERE
-os.environ.setdefault("SWEETSPOT_HOME", APP_DIR)
+#: An explicit SWEETSPOT_HOME wins so this module and ``webui`` always agree on
+#: one folder - otherwise the console can look for a report discovery wrote
+#: somewhere else.
+APP_DIR = os.environ.get("SWEETSPOT_HOME", "").strip() or (
+    os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else HERE
+)
+os.environ["SWEETSPOT_HOME"] = APP_DIR
 
 if BUNDLE_DIR not in sys.path:
     sys.path.insert(0, BUNDLE_DIR)
 
+from minerscan import console_state as console_state_mod  # noqa: E402
 from minerscan import detect as detect_mod  # noqa: E402
 from minerscan import discover as discover_mod  # noqa: E402
 from minerscan import fingerprints, report, sweep  # noqa: E402
@@ -848,6 +854,16 @@ def _open_file(path: str) -> None:
         note(f"  ! could not open {path}: {exc}")
 
 
+def _default_console_url() -> str:
+    """Base URL for report links, taken from the console actually running."""
+    state = console_state_mod.read_state()
+    url = str(state.get("url") or state.get("browser_url") or "").strip().rstrip("/")
+    if url:
+        return url
+    port = int(getattr(webui_mod, "BOUND_PORT", 0) or 0)
+    return f"http://{webui_mod.DEFAULT_HOST}:{port or webui_mod.DEFAULT_PORT}"
+
+
 def _console_listening(url: str, timeout: float = 0.6) -> bool:
     """True when *url* answers as this web console.
 
@@ -962,15 +978,15 @@ def cmd_discover(args) -> int:
     if not args.no_html:
         target = args.html or os.path.join(APP_DIR, discover_mod.DEFAULT_HTML)
         console_url = "" if args.no_links else (
-            args.console_url or
-            f"http://{webui_mod.DEFAULT_HOST}:{webui_mod.DEFAULT_PORT}"
+            args.console_url or _default_console_url()
         ).rstrip("/")
         try:
             html_path = discover_mod.write_html(
                 found, target, show_others=args.show_unknown, console_url=console_url
             )
             log(f"HTML report: {html_path}")
-            if console_url and _console_listening(console_url):
+            startup_report = bool(getattr(args, "no_picker", False))
+            if console_url and (startup_report or _console_listening(console_url)):
                 note(f"  miner IPs link to {console_url}/miner/<ip> - console is running")
             elif console_url:
                 note(f"  miner IPs link to {console_url}/miner/<ip>")
@@ -987,6 +1003,9 @@ def cmd_discover(args) -> int:
                 _open_file(f"{console_url}/network")
             else:
                 _open_file(html_path)
+
+    if getattr(args, "no_picker", False):
+        return 0
 
     if not found.miners:
         log("no miner was found - check the subnet, or pass --subnet 192.168.0.0/24")
@@ -1067,27 +1086,81 @@ def cmd_discover(args) -> int:
     return worst
 
 
+def _ensure_web_report(args, base: str) -> None:
+    """Rebuild a missing report using the port that was actually bound."""
+    if os.path.isfile(webui_mod.report_path()):
+        return
+    note("network report is missing - scanning the network once (read-only)")
+    cmd_discover(argparse.Namespace(
+        config=getattr(args, "config", None),
+        subnet=None,
+        ports=None,
+        probe_timeout=discover_mod.DEFAULT_TIMEOUT,
+        workers=discover_mod.DEFAULT_WORKERS,
+        timeout=4.0,
+        user=None,
+        password=None,
+        all=False,
+        yes=False,
+        show_unknown=False,
+        html=None,
+        no_html=False,
+        open=False,
+        console_url=base,
+        no_links=False,
+        no_save=False,
+        no_picker=True,
+        json=False,
+        plan=None,
+        priority="efficiency",
+        settle=None,
+        measure=None,
+        samples=None,
+        save=False,
+        yes_save=False,
+        force=False,
+    ))
+
+
 def cmd_web(args) -> int:
     """Start the web console. Sweeps are spawned from the miner page."""
     settings = _load(getattr(args, "config", None))
     port = int(getattr(args, "port", webui_mod.DEFAULT_PORT))
-    host = str(getattr(args, "host", webui_mod.DEFAULT_HOST))
+    try:
+        host = webui_mod.validate_bind_host(getattr(args, "host", webui_mod.DEFAULT_HOST))
+    except ValueError as exc:
+        note(f"refusing to start: {exc}")
+        note("the console is local-only; no LAN address or opt-in is supported")
+        return 2
     timeout = float(getattr(args, "timeout", 4.0))
     report = webui_mod.report_path()
     banner("SWEET-SPOT WEB CONSOLE")
-    note(f"network report : {report}")
-    if not os.path.isfile(report):
-        note("  ! no report there yet - run Find-Miners.bat or 'python sweetspot.py discover'")
-    note("sweeps         : Start on a miner page (CLI window, confirmation, restore; "
+    note(f"requested address : http://{webui_mod.browser_host(host)}:{port}/network "
+         "(a fallback port is used when needed)")
+    note("sweeps            : Start on a miner page (CLI window, confirmation, restore; "
          "saving is a separate step)")
     print("=" * 70, flush=True)
-    return webui_mod.serve(
-        host=host,
-        port=port,
-        settings=settings,
-        open_browser=bool(getattr(args, "open", False)),
-        timeout=timeout,
-    )
+
+    def on_bound(base: str) -> None:
+        _ensure_web_report(args, base)
+        note(f"console address   : {base}/network")
+        note(f"network report    : {report}")
+        if not os.path.isfile(report):
+            note("  ! report could not be recreated - the page will explain what to do")
+
+    try:
+        return webui_mod.serve(
+            host=host,
+            port=port,
+            settings=settings,
+            open_browser=bool(getattr(args, "open", False)),
+            timeout=timeout,
+            on_bound=on_bound,
+        )
+    except ValueError as exc:
+        note(f"refusing to start: {exc}")
+        note("the console is local-only; no LAN address or opt-in is supported")
+        return 2
 
 
 def cmd_devices(args) -> int:
@@ -1180,11 +1253,14 @@ def build_parser() -> argparse.ArgumentParser:
                           help="open the HTML report in the default browser")
     discover.add_argument("--console-url", default=None,
                           help="base URL the report's miner IPs link to "
-                               f"(default: http://{webui_mod.DEFAULT_HOST}:{webui_mod.DEFAULT_PORT})")
+                               "(default: the running console's actual URL, "
+                               f"else http://{webui_mod.DEFAULT_HOST}:{webui_mod.DEFAULT_PORT})")
     discover.add_argument("--no-links", action="store_true",
                           help="write the report without clickable miner IPs")
     discover.add_argument("--no-save", action="store_true",
                           help="do not write devices/<ip>.json")
+    discover.add_argument("--no-picker", action="store_true",
+                          help="write the HTML report and exit; do not select or sweep a miner")
     discover.add_argument("--plan", choices=["auto", "grid"], help="auto (adaptive) or grid (full)")
     discover.add_argument("--priority", choices=["efficiency", "hashrate"], default="efficiency")
     discover.add_argument("--settle", type=float)
@@ -1277,7 +1353,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--config", dest="config", default=argparse.SUPPRESS,
                      help="path to config.json (default: next to this script)")
     web.add_argument("--host", default=webui_mod.DEFAULT_HOST,
-                     help=f"interface to bind (default: {webui_mod.DEFAULT_HOST})")
+                     help=f"loopback interface to bind (default: {webui_mod.DEFAULT_HOST}; LAN/wildcard addresses are refused)")
     web.add_argument("--port", type=int, default=webui_mod.DEFAULT_PORT,
                      help=f"port to listen on (default: {webui_mod.DEFAULT_PORT})")
     web.add_argument("--open", action="store_true",
@@ -1292,12 +1368,52 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _prepare_startup_log() -> str:
+    """Point startup diagnostics at a writable per-user folder before parsing."""
+    configured = os.environ.get("SWEETSPOT_CONSOLE_LOG", "").strip()
+    if configured:
+        return configured
+    path = console_state_mod.log_path()
+    try:
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        print(f"could not create the startup log folder: {exc}", flush=True)
+    os.environ["SWEETSPOT_CONSOLE_LOG"] = path
+    return path
+
+
+def _show_startup_error(message: str) -> None:
+    """Show a short, secret-free error from a windowless frozen EXE."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    if os.environ.get("SWEETSPOT_NO_MESSAGE_BOX", "") == "1":
+        return
+    log = os.environ.get("SWEETSPOT_CONSOLE_LOG", "").strip() or console_state_mod.log_path()
+    text = f"{message}\n\nDetails were saved in:\n{log}"
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            0, text, "Universal Miner Sweetspot - startup error", 0x10
+        )
+    except Exception:
+        pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     # Double-clicking the Windows EXE opens the web console by default.
     if argv is None and len(sys.argv) == 1:
         argv = ["web", "--open"]
+    _prepare_startup_log()
     args = build_parser().parse_args(argv)
-    log_path = str(getattr(args, "log", "") or "")
+    explicit_log = str(getattr(args, "log", "") or "")
+    if explicit_log:
+        os.environ["SWEETSPOT_CONSOLE_LOG"] = explicit_log
+    # Without an explicit --log, serve() owns the per-user startup tee.  Teeing
+    # here as well would write every line twice.
+    log_path = explicit_log
+    webui_mod.startup_error_hook = _show_startup_error
     handle = None
     previous_stdout = None
     if log_path:
@@ -1329,8 +1445,8 @@ def _record_startup_crash() -> None:
 
     ``Open-Console.bat`` runs the console with no window, so anything that
     fails before the console's own log tee exists (a bad ``config.json``, for
-    example) would otherwise vanish.  The launcher prints the tail of
-    ``console-server.log`` when startup fails.
+    example) would otherwise vanish.  The launcher prints the tail of the
+    per-user ``console-startup.log`` when startup fails.
     """
     path = os.environ.get("SWEETSPOT_CONSOLE_LOG", "").strip()
     if not path:
@@ -1350,7 +1466,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except SystemExit:
         raise
-    except BaseException:
+    except BaseException as exc:
         _record_startup_crash()
         traceback.print_exc()
+        _show_startup_error(f"Startup failed: {exc}")
         sys.exit(2)

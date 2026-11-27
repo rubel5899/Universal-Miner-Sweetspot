@@ -2,25 +2,41 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 title Universal Miner Sweet Spot - Console
-set "PORT=8765"
-set "BASE=http://127.0.0.1:%PORT%"
-set "URL=%BASE%/network"
+
+if not defined SWEETSPOT_STATE_DIR set "SWEETSPOT_STATE_DIR=%LOCALAPPDATA%\Universal-Miner-Sweetspot"
+if not defined SWEETSPOT_STATE_DIR set "SWEETSPOT_STATE_DIR=%USERPROFILE%\AppData\Local\Universal-Miner-Sweetspot"
+set "STATE=%SWEETSPOT_STATE_DIR%\console-state.json"
+set "SWEETSPOT_CONSOLE_LOG=%SWEETSPOT_STATE_DIR%\console-startup.log"
+set "URLFILE=%TEMP%\sweetspot-console-url-%RANDOM%.txt"
+
+rem --- PowerShell values travel through the environment, not quoted strings --
+set "PS_STATE=%STATE%"
+set "PS_URLFILE=%URLFILE%"
+set "PS_LOG=%SWEETSPOT_CONSOLE_LOG%"
+set "PS_APPDIR=%CD%"
+set "PS_LAUNCH_KIND="
+set "PS_PYEXE="
+set "PS_PYARGS="
 
 echo ============================================================
 echo   Universal Miner Sweet Spot - local web console
 echo   Folder: %CD%
+echo   State:  %SWEETSPOT_STATE_DIR%
 echo ============================================================
 echo.
 
-if not exist "sweetspot.py" goto :nofiles
+if not exist "%SWEETSPOT_STATE_DIR%" mkdir "%SWEETSPOT_STATE_DIR%" 2>nul
+if not exist "%SWEETSPOT_STATE_DIR%" goto :nostate
 if not exist "minerscan\webui.py" goto :nofiles
 
-rem --- the interpreter that runs this project ------------------------
-set "PYEXE="
-set "PYARGS="
+rem --- use the EXE when present; source launchers remain supported --------
+set "LAUNCH_KIND="
+if exist "Universal-Miner-Sweetspot.exe" set "LAUNCH_KIND=exe"
+if defined LAUNCH_KIND goto :haveapp
 python -c "import sys" >nul 2>nul
 if not errorlevel 1 (
   set "PYEXE=python"
+  set "PYARGS="
   goto :havepy
 )
 py -3 -c "import sys" >nul 2>nul
@@ -30,77 +46,70 @@ if not errorlevel 1 (
   goto :havepy
 )
 goto :nopython
+:haveapp
+set "PS_LAUNCH_KIND=exe"
+goto :checkrunning
 :havepy
+set "PS_LAUNCH_KIND=py"
+set "PS_PYEXE=%PYEXE%"
+set "PS_PYARGS=%PYARGS%"
 
-rem --- who is on the console port? -----------------------------------
-rem Exit codes from the check:
-rem   10  the port is free
-rem   11  this console is already running
-rem   12  a stale static file server was holding the port and was stopped
-rem   13  a different program holds the port - it is reported, never stopped
-rem Reads the HTTP Server header with a raw socket, so a 404 or any other
-rem status still identifies the program instead of throwing.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $port=%PORT%; $server=''; try { $c=New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1',$port); $s=$c.GetStream(); $nl=[Environment]::NewLine; $req=[Text.Encoding]::ASCII.GetBytes('HEAD / HTTP/1.1'+$nl+'Host: 127.0.0.1'+$nl+'Connection: close'+$nl+$nl); $s.Write($req,0,$req.Length); $s.Flush(); $buf=New-Object byte[] 4096; $n=$s.Read($buf,0,$buf.Length); $text=[Text.Encoding]::ASCII.GetString($buf,0,$n); $c.Close(); $m=[regex]::Match($text,'(?im)^Server:\s*(.+)$'); if ($m.Success) { $server=$m.Groups[1].Value.Trim() } } catch {}; if ($server -like 'SweetspotConsole*') { exit 11 }; if ($server) { Write-Host ('  port '+$port+' is answered by: '+$server) }; $squat=@(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(python|pythonw)\.exe$' -and $_.CommandLine -match '-m\s+http\.server' -and $_.CommandLine -match ('\s'+$port+'(\s|$)') }); foreach ($p in $squat) { Write-Host ('  stopping a stale static file server, PID '+$p.ProcessId+': '+$p.CommandLine); Stop-Process -Id $p.ProcessId -Force }; if ($squat.Count -gt 0) { Start-Sleep -Milliseconds 900; exit 12 }; if ($server) { Write-Host '  it is not this console; it was left alone.'; exit 13 }; exit 10"
+rem --- is this console already running? ----------------------------------
+rem The port is read from console-state.json. Identity comes from the HTTP
+rem Server header, so a foreign program on any port is never mistaken for the
+rem console and never stopped.
+:checkrunning
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $stateFile=$env:PS_STATE; $urlFile=$env:PS_URLFILE; if (Test-Path -LiteralPath $stateFile) { try { $s=Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json; $url=[string]$s.url; if ($url) { $r=Invoke-WebRequest -Uri $url -Method Head -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop; $srv=[string]$r.Headers['Server']; if ($srv -like 'SweetspotConsole*') { [IO.File]::WriteAllText($urlFile,$url); exit 11 } } } catch {} }; exit 10"
 set "PRE=%ERRORLEVEL%"
-
 if "%PRE%"=="11" (
-  echo The console is already running - opening it in your browser.
-  start "" "%URL%"
+  echo The console is already running - opening its dashboard.
+  set /p "URL="<"%URLFILE%"
+  del /q "%URLFILE%" >nul 2>nul
+  if not "%SWEETSPOT_NO_BROWSER%"=="1" start "" "%URL%"
   exit /b 0
 )
-if "%PRE%"=="13" (
-  echo.
-  echo ERROR: port %PORT% is held by a program that is NOT this console.
-  echo That program would answer the browser instead of the console, which is
-  echo exactly how /network can turn into someone else's 404.
-  echo.
-  echo Close that program yourself, then run this file again.
-  echo Nothing was stopped and the console was not started.
-  goto :fail
-)
-if "%PRE%"=="12" (
-  echo  The port is free again. Starting the console...
-  timeout /t 1 >nul
-)
 
-:start
+echo Starting the console in the background. This window closes when it is
+echo ready; the browser then opens the URL the console actually bound.
+echo Foreign programs are never stopped. Stop this console with Stop-Console.bat.
+echo Startup diagnostics: %SWEETSPOT_CONSOLE_LOG%
 echo.
-echo Starting the console in the background. This window closes as soon as
-echo the server is ready; the browser then opens %URL%.
-echo The server keeps running with no window. Stop it with Stop-Console.bat.
-echo Output is appended to console-server.log in this folder.
-echo.
-set "SWEETSPOT_CONSOLE_LOG=%CD%\console-server.log"
-rem --host 0.0.0.0 lets a phone on the same network open the miner page.
-set "ARGS='sweetspot.py','web','--host','0.0.0.0'"
-if defined PYARGS set "ARGS='%PYARGS%','sweetspot.py','web','--host','0.0.0.0'"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $p=Start-Process -FilePath '%PYEXE%' -ArgumentList @(%ARGS%) -WorkingDirectory '%CD%' -WindowStyle Hidden -PassThru; $deadline=(Get-Date).AddSeconds(20); $ok=$false; do { Start-Sleep -Milliseconds 400; try { $r=Invoke-WebRequest -Uri '%BASE%/favicon.ico' -Method Head -UseBasicParsing -TimeoutSec 3; $srv=[string]$r.Headers['Server']; if ($srv -like 'SweetspotConsole*') { $ok=$true; break } } catch {} } while ((Get-Date) -lt $deadline); if ($ok) { exit 0 }; if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }; exit 1"
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $stateFile=$env:PS_STATE; $urlFile=$env:PS_URLFILE; $appDir=$env:PS_APPDIR; if ($env:PS_LAUNCH_KIND -eq 'exe') { $exe=Join-Path $appDir 'Universal-Miner-Sweetspot.exe'; $p=Start-Process -FilePath $exe -ArgumentList @('web','--host','127.0.0.1') -WorkingDirectory $appDir -WindowStyle Hidden -PassThru } else { $pyArgs=@(); if ($env:PS_PYARGS) { $pyArgs += $env:PS_PYARGS }; $pyArgs += @('sweetspot.py','web','--host','127.0.0.1'); $p=Start-Process -FilePath $env:PS_PYEXE -ArgumentList $pyArgs -WorkingDirectory $appDir -WindowStyle Hidden -PassThru }; $deadline=(Get-Date).AddSeconds(90); $ok=$false; do { Start-Sleep -Milliseconds 300; if ($p) { $p.Refresh(); if ($p.HasExited) { break } }; if (Test-Path -LiteralPath $stateFile) { try { $s=Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json; $statePid=0; $stateParent=0; [void][int]::TryParse([string]$s.pid,[ref]$statePid); [void][int]::TryParse([string]$s.launcher_pid,[ref]$stateParent); if (($statePid -eq $p.Id -or $stateParent -eq $p.Id) -and $s.url) { $r=Invoke-WebRequest -Uri ([string]$s.url) -Method Head -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop; $srv=[string]$r.Headers['Server']; if ($srv -like 'SweetspotConsole*') { [IO.File]::WriteAllText($urlFile,[string]$s.url); $ok=$true; break } } } catch {} } } while ((Get-Date) -lt $deadline); if ($ok) { exit 0 }; if ($p) { $p.Refresh(); if (-not $p.HasExited) { $ci=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.Id); $cmd=[string]$ci.CommandLine; if ($cmd -match 'Universal-Miner-Sweetspot\.exe' -or $cmd -match 'sweetspot\.py') { if (Test-Path -LiteralPath $stateFile) { try { $s=Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json; $statePid=0; $stateParent=0; [void][int]::TryParse([string]$s.pid,[ref]$statePid); [void][int]::TryParse([string]$s.launcher_pid,[ref]$stateParent); if ($statePid -eq $p.Id -or $stateParent -eq $p.Id) { $child=Get-Process -Id $statePid -ErrorAction SilentlyContinue; if ($child) { $childCi=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $statePid); $childCmd=[string]$childCi.CommandLine; $port=0; [void][int]::TryParse([string]$s.port,[ref]$port); $owner=@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $statePid }); $srv=''; if ($s.url) { try { $r=Invoke-WebRequest -Uri ([string]$s.url) -Method Head -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; $srv=[string]$r.Headers['Server'] } catch {} }; if (($childCmd -match 'Universal-Miner-Sweetspot\.exe' -or $childCmd -match 'sweetspot\.py') -and $owner.Count -gt 0 -and $srv -like 'SweetspotConsole*') { $child.Kill(); $child.WaitForExit(5000) | Out-Null } }; try { $again=Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json; if ([string]$again.pid -eq [string]$statePid) { Remove-Item -LiteralPath $stateFile -Force } } catch {} } } catch {} }; $p.Kill(); $p.WaitForExit(5000) | Out-Null } } }; exit 1"
 if errorlevel 1 goto :startfailed
-start "" "%URL%"
+set /p "URL="<"%URLFILE%"
+del /q "%URLFILE%" >nul 2>nul
+if not "%SWEETSPOT_NO_BROWSER%"=="1" start "" "%URL%"
+echo Console ready: %URL%
 exit /b 0
 
 :startfailed
+del /q "%URLFILE%" >nul 2>nul
 echo.
-echo ERROR: the console did not become ready on %BASE%.
-echo Last lines of console-server.log:
+echo ERROR: the console did not become ready. Its own processes were cleaned up.
+echo Attempts and the exact error were saved in:
+echo   %SWEETSPOT_CONSOLE_LOG%
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "if (Test-Path 'console-server.log') { Get-Content 'console-server.log' -Tail 30 }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$log=$env:PS_LOG; if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }"
 echo.
-echo The console is NOT running. Read the messages above, fix the cause,
-echo then run this file again.
-echo.
-pause
-exit /b 2
+echo No foreign program was stopped. Read the log, fix the cause, and try again.
+goto :fail
 
 :nofiles
-echo ERROR: sweetspot.py or minerscan\webui.py is missing from:
+del /q "%URLFILE%" >nul 2>nul
+echo ERROR: minerscan\webui.py is missing from:
 echo   %CD%
-echo Run this file from the Universal-Miner-Sweetspot folder.
+goto :fail
+
+:nostate
+del /q "%URLFILE%" >nul 2>nul
+echo ERROR: the per-user state folder could not be created:
+echo   %SWEETSPOT_STATE_DIR%
 goto :fail
 
 :nopython
-echo ERROR: Python was not found. Install Python 3 and make sure "python"
-echo or "py" works in a command prompt, then run this file again.
+del /q "%URLFILE%" >nul 2>nul
+echo ERROR: neither the EXE nor Python was found. Run the EXE build or install Python 3.
 goto :fail
 
 :fail

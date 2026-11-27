@@ -239,12 +239,21 @@ class LiveConsoleSecurityTests(unittest.TestCase):
         self.assertTrue(str(response.getheader("Server") or "").startswith("SweetspotConsole"))
 
     def test_write_routes_require_a_page_token(self) -> None:
-        status, body = self._post("ip=192.0.2.131")
+        same_origin = f"http://127.0.0.1:{self.port}"
+        status, body = self._post("ip=192.0.2.131", same_origin)
         self.assertEqual(status, 403, body.decode("utf-8", "replace"))
         self.assertIn(b"stale", body.lower())
 
-        status, body = self._post("ip=192.0.2.131&token=definitely-wrong")
+        status, body = self._post("ip=192.0.2.131&token=definitely-wrong", same_origin)
         self.assertEqual(status, 403, body.decode("utf-8", "replace"))
+        self.assertIn(b"stale", body.lower())
+
+        status, body = self._post("ip=192.0.2.131")
+        self.assertEqual(status, 403, body.decode("utf-8", "replace"))
+        self.assertTrue(
+            b"cross-origin" in body.lower() or b"stale" in body.lower(),
+            body.decode("utf-8", "replace"),
+        )
 
     def test_write_routes_reject_cross_origin_requests(self) -> None:
         status, body = self._post(
