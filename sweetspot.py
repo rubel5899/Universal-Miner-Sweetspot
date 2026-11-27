@@ -17,13 +17,15 @@ Usage
     python sweetspot.py resume --dir runs/192.0.2.10_2026-10-25_19-03-20
     python sweetspot.py web --open
 
-Nothing is written to a miner by ``scan``, ``discover`` or ``web``. ``run`` asks
-for confirmation before the first write, restores the original settings while it
-sweeps, and always leaves the originals in place when it finishes. A winning
-point is saved only when you ask for it explicitly: pass ``--save`` to ``run``
-(and confirm at the end) or use the separate ``save`` subcommand on a finished
-run. A run that stopped early, tripped a guard, was interrupted, or could not
-restore the originals is never saved.
+``scan`` and ``discover`` never write to a miner. ``web`` serves the local
+console: its pages only read telemetry, while ``/start``, ``/stop`` and
+``/save`` spawn the same guarded CLI used by ``run`` after an explicit browser
+confirmation. ``run`` asks for confirmation before the first write, restores
+the original settings while it sweeps, and always leaves the originals in place
+when it finishes. A winning point is saved only when you ask for it explicitly:
+pass ``--save`` to ``run`` (and confirm at the end) or use the separate ``save``
+subcommand on a finished run. A run that stopped early, tripped a guard, was
+interrupted, or could not restore the originals is never saved.
 
 Exit codes
 ----------
@@ -1348,12 +1350,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     web = sub.add_parser(
         "web",
-        help="serve the read-only console (network report + per-miner pages)",
+        help="serve the local console with guarded miner controls (network report + per-miner pages)",
     )
     web.add_argument("--config", dest="config", default=argparse.SUPPRESS,
                      help="path to config.json (default: next to this script)")
     web.add_argument("--host", default=webui_mod.DEFAULT_HOST,
-                     help=f"loopback interface to bind (default: {webui_mod.DEFAULT_HOST}; LAN/wildcard addresses are refused)")
+                     help=f"IPv4 loopback to bind (default: {webui_mod.DEFAULT_HOST}; LAN, wildcard and IPv6 addresses are refused)")
     web.add_argument("--port", type=int, default=webui_mod.DEFAULT_PORT,
                      help=f"port to listen on (default: {webui_mod.DEFAULT_PORT})")
     web.add_argument("--open", action="store_true",

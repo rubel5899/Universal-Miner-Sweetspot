@@ -70,8 +70,10 @@ ROOT = os.environ.get("SWEETSPOT_HOME") or os.path.dirname(HERE)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 #: The console owns miner-control routes, so it must never listen on a network
-#: interface.  Only these loopback names/addresses are accepted.
-LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+#: interface.  The server is AF_INET, so only these two IPv4 loopback names are
+#: accepted; IPv6 and other 127/8 addresses are refused rather than bound with
+#: the wrong socket family or rejected by the origin guard after binding.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 #: The interface and port ``serve()`` actually bound to.  Pages use these, not
 #: the requested port, so every generated link follows a fallback port.
 BOUND_HOST = DEFAULT_HOST
@@ -1952,7 +1954,7 @@ def guard_card(c: Dict[str, Any], m: Dict[str, Any]) -> str:
     head = (
         '<div class="card-head"><div><div class="card-title">Guardrails</div>'
         f'<div class="card-sub">{"safety limits before any write" if active else "live telemetry only"}</div></div>'
-        + (chip("read-only console", "green") if not active else
+        + (chip("read-only device", "green") if not active else
            chip(f"{fmt(m['limits']['temp'], 0)} \u00b0C / {fmt(m['limits']['vr'], 0)} \u00b0C / {fmt(m['limits']['err'], 1)} %", "cyan"))
         + "</div>"
     )
@@ -2369,7 +2371,7 @@ def provenance_card(c: Dict[str, Any]) -> str:
         ("Read at", c["captured"].strftime("%Y-%m-%d %H:%M:%S")),
         ("Read duration", f"{c['elapsed']:.1f} s"),
         ("Stored run", run["path"] if run else "none"),
-        ("Writes performed", "none \u2014 read-only console"),
+        ("Writes performed", "none \u2014 this page only reads; controls spawn a confirmed run"),
     ]
     if c["stored"] and not c["reachable"]:
         rows.insert(1, ("Last known", "devices/ snapshot, shown because the miner is offline"))
@@ -2388,7 +2390,7 @@ def provenance_card(c: Dict[str, Any]) -> str:
     return (
         '<div class="card"><div class="card-head"><div><div class="card-title">Notes &amp; provenance</div>'
         '<div class="card-sub">where every number came from</div></div>'
-        + chip("read-only", "green") + "</div>"
+        + chip("read-only view", "green") + "</div>"
         f'<div class="prov-grid"><ul class="notes">{notes_html}</ul><div class="prov">{prov}</div></div></div>'
     )
 
@@ -2437,7 +2439,7 @@ def status_banner(c: Dict[str, Any], m: Dict[str, Any]) -> str:
         if firmware.get("open_source"):
             title = "Open firmware with no writable tuning knob"
             text = ("The firmware is open source, but it exposes no frequency, voltage or power setting that "
-                    "can be swept. The console stays read-only.")
+                    "can be swept. The console will not write to this device.")
         else:
             title = "Closed firmware, statistics only"
             text = ("The console can monitor this miner, but it cannot test or claim a sweet spot. "
@@ -3746,17 +3748,11 @@ def phone_card(ip: str, host_header: str = "") -> str:
     """The local-only quick-link card for the miner page.
 
     The console is loopback-only, so the address always points at 127.0.0.1
-    and only the port follows the request.  No LAN address is advertised.  The
+    and the port is the one this process actually bound.  The request Host is
+    untrusted and is deliberately ignored.  No LAN address is advertised.  The
     QR code is built in-process with no third-party packages.
     """
     port = BOUND_PORT or DEFAULT_PORT
-    header = (host_header or "").strip()
-    if header:
-        split = urlsplit("//" + header)
-        try:
-            port = split.port or BOUND_PORT or DEFAULT_PORT
-        except ValueError:
-            port = BOUND_PORT or DEFAULT_PORT
     url = f"http://{DEFAULT_HOST}:{port}/miner/{ip}"
     qr = _qr_svg(url)
     warn = (
@@ -4169,8 +4165,12 @@ def video_payload() -> Tuple[Optional[bytes], Optional[float]]:
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
-    """Local console. Only ``/start`` and ``/stop`` change anything, and both
-    act on a file/spawned CLI rather than on a miner from this process."""
+    """Local console with guarded miner controls.
+
+    ``/start``, ``/stop`` and ``/save`` are the only write routes.  They act on
+    a file/spawned CLI that re-detects and validates the device rather than
+    writing to a miner from this request handler.
+    """
 
     settings: Dict[str, Any] = {}
     timeout: float = 4.0
@@ -4241,8 +4241,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _not_allowed(self) -> None:
-        self._send(405, render_fatal("Read-only request",
-                                     "Only GET, HEAD, POST /start and POST /stop are supported."))
+        self._send(405, render_fatal("Method not allowed",
+                                     "Only GET, HEAD, POST /start, POST /stop and "
+                                     "POST /save are supported."))
 
     # ------------------------------------------------------------- write routes
     def _form(self) -> Dict[str, str]:
@@ -4272,7 +4273,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if not origin_header or not host_header:
             return False
         port = BOUND_PORT or DEFAULT_PORT
-        allowed = ("127.0.0.1", "localhost", "::1")
+        allowed = LOOPBACK_HOSTS
         try:
             origin = urlsplit(origin_header)
             host = urlsplit("http://" + host_header)
@@ -4932,34 +4933,33 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
 
 
 def validate_bind_host(host: str) -> str:
-    """Return *host* only when it is a loopback address.
+    """Return *host* only when this AF_INET server can safely bind it.
 
     The web console exposes ``/start``, ``/stop`` and ``/save``.  Binding those
     routes to a LAN interface would let another device control miners, so every
-    entry point funnels through this check.  Wildcards, hostnames and routable
-    addresses are refused rather than silently rewritten.
+    entry point funnels through this check.  Only ``127.0.0.1`` and
+    ``localhost`` are accepted: wildcards, IPv6 literals, other 127/8 addresses,
+    hostnames and routable addresses are refused rather than silently rewritten.
     """
-    value = str(host or "").strip().strip("[]")
+    value = str(host or "").strip().strip("[]").lower()
     if value in LOOPBACK_HOSTS:
         return value
     try:
         address = ipaddress.ip_address(value)
     except ValueError:
         address = None
-    if address is not None and address.is_loopback:
-        return value
+    if address is not None and address.is_loopback and str(address) == "127.0.0.1":
+        return "127.0.0.1"
     raise ValueError(
-        f"refusing to bind the web console to {host!r}: only loopback addresses "
-        "are allowed because this console can control miners"
+        f"refusing to bind the web console to {host!r}: only the 127.0.0.1 and "
+        "localhost IPv4 loopback addresses are allowed because this console can "
+        "control miners"
     )
 
 
 def browser_host(host: str) -> str:
-    """Turn a validated bind address into an address a local browser can open."""
-    value = validate_bind_host(host)
-    if value == "::1":
-        return "localhost"
-    return value
+    """Return the validated bind address for a local browser URL."""
+    return validate_bind_host(host)
 
 
 def open_browser_url(url: str) -> None:
@@ -5012,7 +5012,14 @@ def find_running_console(host: str, port: int,
     """
     candidates: List[str] = []
     state = state or {}
-    remembered = str(state.get("url") or state.get("browser_url") or "").strip().rstrip("/")
+    recorded_port = state.get("port")
+    try:
+        expected_port = int(recorded_port) if recorded_port else None
+    except (TypeError, ValueError):
+        expected_port = None
+    remembered = console_state.safe_console_url(
+        state.get("url") or state.get("browser_url"), expected_port
+    )
     if remembered:
         candidates.append(remembered)
     if port:
@@ -5164,8 +5171,7 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         print(f"  actual port    : {actual}", flush=True)
         if len(attempts) > 1:
             print(f"  ports tried    : {', '.join(attempts)}", flush=True)
-        if host not in ("127.0.0.1", "localhost", "::1"):
-            print(f"  WARNING: bound to {host} - other machines on the network can read this console.", flush=True)
+        print("  bind scope     : loopback only - other devices cannot reach this console", flush=True)
         print(f"  network report : {base}/network", flush=True)
         print(f"  miner console  : {base}/miner/<ip>", flush=True)
         print(f"  live readings  : {base}/live?ip=<ip>  (auto-refresh)", flush=True)

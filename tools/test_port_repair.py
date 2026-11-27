@@ -273,15 +273,16 @@ class UrlPropagationTests(unittest.TestCase):
             else:
                 webui._wifi_name = old_wifi
 
-    def test_host_header_port_still_wins(self):
+    def test_bound_port_wins_over_host_header(self):
         webui = _webui()
         old_port = webui.BOUND_PORT
         old_wifi = getattr(webui, "_wifi_name", None)
         webui._wifi_name = lambda: ""
         webui.BOUND_PORT = 9876
         try:
-            self.assertIn("http://127.0.0.1:7654/miner/192.0.2.10",
-                          webui.phone_card("192.0.2.10", "phone.local:7654"))
+            card = webui.phone_card("192.0.2.10", "phone.local:7654")
+            self.assertIn("http://127.0.0.1:9876/miner/192.0.2.10", card)
+            self.assertNotIn(":7654", card)
         finally:
             webui.BOUND_PORT = old_port
             if old_wifi is None:
@@ -293,8 +294,8 @@ class UrlPropagationTests(unittest.TestCase):
         webui = _webui()
         self.assertTrue(hasattr(webui, "browser_host"))
         self.assertEqual(webui.browser_host("127.0.0.1"), "127.0.0.1")
-        self.assertEqual(webui.browser_host("::1"), "localhost")
-        for host in ("0.0.0.0", "::", "*"):
+        self.assertEqual(webui.browser_host("localhost"), "localhost")
+        for host in ("::1", "[::1]", "127.0.0.2", "0.0.0.0", "::", "*"):
             with self.subTest(host=host):
                 with self.assertRaises(ValueError):
                     webui.browser_host(host)

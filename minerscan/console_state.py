@@ -15,11 +15,17 @@ import os
 import tempfile
 from datetime import datetime
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 APP_FOLDER = "Universal-Miner-Sweetspot"
 STATE_FILE = "console-state.json"
 LOG_FILE = "console-startup.log"
 BROWSER_LOG_ENV = "SWEETSPOT_BROWSER_LOG"
+#: The console writes only these loopback origins into its state file.  The
+#: same allowlist is applied before a persisted URL is probed or opened so a
+#: modified state file cannot redirect a launcher to another host.
+SAFE_URL_HOSTS = ("127.0.0.1", "localhost")
+SAFE_URL_PATHS = ("", "/", "/network", "/network/")
 
 
 def state_dir() -> str:
@@ -54,6 +60,37 @@ def read_state() -> Dict[str, Any]:
     except (OSError, ValueError, TypeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def safe_console_url(value: object, expected_port: int | str | None = None) -> str:
+    """Return a remembered console URL only when it is loopback and well formed.
+
+    A state file is writable by the same user, but a corrupt or tampered URL
+    must never send a probe or a browser to a different host, scheme or port.
+    """
+    text = str(value or "").strip().rstrip("/")
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme != "http" or parts.username or parts.password:
+        return ""
+    if parts.hostname not in SAFE_URL_HOSTS:
+        return ""
+    if parts.path not in SAFE_URL_PATHS or parts.query or parts.fragment:
+        return ""
+    if not port:
+        return ""
+    if expected_port is not None:
+        try:
+            if int(expected_port) != port:
+                return ""
+        except (TypeError, ValueError):
+            return ""
+    return f"http://{parts.hostname}:{port}/network"
 
 
 def write_state(data: Dict[str, Any]) -> None:

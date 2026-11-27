@@ -51,13 +51,43 @@ class BindHostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validator(host)
 
-    def test_validate_bind_host_accepts_only_loopback(self) -> None:
+    def test_validate_bind_host_accepts_only_bindable_loopback(self) -> None:
         webui = _webui()
         validator = getattr(webui, "validate_bind_host", None)
         self.assertTrue(callable(validator), "webui.validate_bind_host() is missing")
-        for host in ("127.0.0.1", "localhost", "::1"):
+        for host in ("127.0.0.1", "localhost"):
             with self.subTest(host=host):
                 self.assertEqual(validator(host), host)
+        # The server uses AF_INET and the origin guard uses the same allowlist,
+        # so IPv6 and other 127/8 addresses must be refused rather than bound.
+        for host in ("::1", "[::1]", "127.0.0.2", "127.1.2.3"):
+            with self.subTest(host=host):
+                with self.assertRaises(ValueError):
+                    validator(host)
+
+    def test_remembered_url_must_be_a_loopback_console_url(self) -> None:
+        webui = _webui()
+        console_state = importlib.import_module("minerscan.console_state")
+        port = _free_port()
+        good = f"http://127.0.0.1:{port}/network"
+        self.assertEqual(console_state.safe_console_url(good, port), good)
+        for url in (
+            f"http://attacker.example:{port}/network",
+            f"https://127.0.0.1:{port}/network",
+            f"http://user@127.0.0.1:{port}/network",
+            f"http://127.0.0.1:{port}/miner/192.0.2.10",
+            f"http://127.0.0.1:{port}/network?x=1",
+            f"http://127.0.0.1:{port + 1}/network",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(console_state.safe_console_url(url, port), "")
+
+        state = {"url": f"http://attacker.example:{port}/network", "port": port}
+        with mock.patch.object(webui, "_console_identity", return_value="SweetspotConsole/1.0") as probe:
+            found = webui.find_running_console("127.0.0.1", port, state)
+        self.assertTrue(found.startswith(f"http://127.0.0.1:{port}"), found)
+        for call in probe.call_args_list:
+            self.assertNotEqual(call.args[0], "attacker.example")
 
     def test_bind_console_enforces_loopback_before_creating_a_socket(self) -> None:
         webui = _webui()
@@ -92,6 +122,15 @@ class LauncherAndPageTests(unittest.TestCase):
         self.assertNotIn("0.0.0.0", text, "launcher still exposes the console on all interfaces")
         self.assertNotIn("SWEETSPOT_" + "LAN", text, "unsafe LAN opt-in found in launcher")
         self.assertIn("127.0.0.1", text, "launcher does not request the loopback bind")
+
+    def test_launchers_validate_remembered_url_before_use(self) -> None:
+        for name in ("Open-Console.bat", "Stop-Console.bat"):
+            with self.subTest(name=name):
+                text = (BASE / name).read_text(encoding="utf-8", errors="replace")
+                self.assertIn("$x.Host", text, f"{name} does not check the state URL host")
+                self.assertIn("127.0.0.1", text)
+                self.assertIn("localhost", text)
+                self.assertIn("$x.Scheme", text, f"{name} does not check the state URL scheme")
 
     def test_phone_card_contains_no_lan_opt_in(self) -> None:
         webui = _webui()
@@ -278,6 +317,17 @@ class LiveConsoleSecurityTests(unittest.TestCase):
              f"127.0.0.2:{self.port}"),
             ("mismatched origin and host", f"http://localhost:{self.port}",
              f"127.0.0.1:{self.port}"),
+            ("userinfo", f"http://user@127.0.0.1:{self.port}",
+             f"127.0.0.1:{self.port}"),
+            ("origin path", f"http://127.0.0.1:{self.port}/x",
+             f"127.0.0.1:{self.port}"),
+            ("origin query", f"http://127.0.0.1:{self.port}?x=1",
+             f"127.0.0.1:{self.port}"),
+            ("origin fragment", f"http://127.0.0.1:{self.port}#frag",
+             f"127.0.0.1:{self.port}"),
+            ("host path", f"http://127.0.0.1:{self.port}",
+             f"127.0.0.1:{self.port}/x"),
+            ("bracketed IPv6", f"http://[::1]:{self.port}", f"[::1]:{self.port}"),
         )
         for label, origin, host in rejected:
             with self.subTest(label=label):

@@ -376,8 +376,8 @@ non-clickable IPs, or `--console-url` to choose a different host.
   the adapter (AxeOS: `GET /api/system/info`), so every number, unit and
   freshness stamp on the page is a new firmware read. A field the firmware does
   not report is shown as unavailable, never as zero.
-- The page requires an explicit loopback origin (`http://127.0.0.1`,
-  `http://localhost` or `http://[::1]` on the bound port) with a page token,
+- The page requires an explicit loopback origin (`http://127.0.0.1` or
+  `http://localhost` on the bound port) with a page token,
   and uses an enforced loopback-only bind. Non-loopback hosts are refused
   before any socket is created; there is no LAN opt-in. `/start`, `/stop` and
   `/save` are the only POST routes. `/save` acts only after the browser confirmation and reuses the

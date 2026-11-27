@@ -462,7 +462,7 @@ def build_html(discovery: Discovery, show_others: bool = False,
     """One self-contained page listing every miner that was found.
 
     When *console_url* is given (for example ``http://127.0.0.1:8765``) each
-    miner IP becomes a link to that miner's page in the read-only console.
+    miner IP becomes a link to that miner's page in the local console.
     With the default empty string the page is byte-for-byte what it always was.
     """
 

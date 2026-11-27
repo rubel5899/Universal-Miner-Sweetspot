@@ -642,7 +642,7 @@ def test_discover(tmp: str) -> None:
 
 
 def test_console(tmp: str) -> None:
-    print("\n== read-only web console ==")
+    print("\n== local web console with guarded miner controls ==")
     settings = fast_settings()
 
     server, _, sim = mock_miner.start_http("axeos", sim=mock_miner.Sim(500, 1100, 0))
@@ -919,8 +919,10 @@ def test_console(tmp: str) -> None:
         check("/miner/<ip> renders a console page", status == 200 and "Sweet-spot console" in page, str(status))
         check("console page shows the model and firmware", "AxeOS" in page or "Gamma" in page)
         check("console page shows the live reading", "Operating envelope" in page and "Hashrate" in page)
-        check("console page explains it is read-only", "read-only" in page.lower())
-        check("console page has no form or write endpoint",
+        check("console page explains controls are guarded",
+              "guarded" in page.lower() or "confirm" in page.lower()
+              or "read-only device" in page.lower())
+        check("console page has no unguarded form or write endpoint",
               "<form" not in page.lower() and "method=\"post\"" not in page.lower()
               and "contenteditable" not in page.lower())
         check("console page never claims a sweet spot without a run",
@@ -1023,7 +1025,7 @@ def test_console(tmp: str) -> None:
         check("web subcommand accepts host and port", False, buffer.getvalue())
 
     check("web is documented in --help",
-          "serve the read-only console" in parser.format_help())
+          "serve the local console with guarded miner controls" in parser.format_help())
 
 
 def test_sweep_window(tmp: str) -> None:
