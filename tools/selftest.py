@@ -385,9 +385,17 @@ def test_braiinsos(tmp: str) -> None:
 def test_auth(tmp: str) -> None:
     print("\n== closed login (BraiinsOS with a password) ==")
     server, _, _ = mock_miner.start_http("braiinsos", sim=mock_miner.Sim(500, 1100, 1200),
-                                         auth="root:secret")
+                                         auth="root:x")
     host, port = server.server_address
     settings = fast_settings()
+    # Credentials only unlock the login; writes still require an exact verified
+    # identity.  This fixture supplies one test-only entry for the mock miner.
+    settings["support"] = {"verified": [{
+        "manufacturer": "Bitmain",
+        "model": "Antminer S19j Pro",
+        "hardware_revision": "am2-s19jpro",
+        "firmware": "v24.8.0",
+    }]}
     try:
         detection = detect_mod.detect(f"{host}:{port}", settings=settings, verbose=False)
         check("auth is detected", detection.auth_required is True)
@@ -396,7 +404,7 @@ def test_auth(tmp: str) -> None:
                                f"{host}:{port}", "--no-save", "--no-preflight"])
         check("scan exits with the auth code", code == 6, str(code))
 
-        detection_ok = detect_mod.detect(f"{host}:{port}", user="root", password="secret",
+        detection_ok = detect_mod.detect(f"{host}:{port}", user="root", password="x",
                                          settings=settings, verbose=False)
         check("credentials unlock the device",
               detection_ok.programmable is True and detection_ok.info.family == "braiinsos",
@@ -446,7 +454,7 @@ def test_cgminer(tmp: str) -> None:
         # A stock closed firmware that also runs a CGMiner stats port must be
         # reported as that closed firmware, not as an open-source cgminer build.
         check("stats identify Avalon firmware",
-              cgminer_mod.vendor_from_text("ID[AVALON0] BVer[Nano3s-25061101_97e23a6]") == "avalon")
+              cgminer_mod.vendor_from_text("ID[AVALON0] BVer[Nano3s-TEST-0001]") == "avalon")
         check("stats identify Bitmain firmware",
               cgminer_mod.vendor_from_text("Type[Antminer S19j Pro]") == "bitmain")
         check("plain cgminer has no vendor",
@@ -627,7 +635,7 @@ def test_discover(tmp: str) -> None:
     check("discover exits 1 when nothing is found", code == 1, str(code))
 
     try:
-        discover_mod.parse_subnet("10.0.0.0/8")
+        discover_mod.parse_subnet("198.51.0.0/16")
         check("oversized subnets are refused", False, "no error")
     except ValueError:
         check("oversized subnets are refused", True)
@@ -810,7 +818,7 @@ def test_console(tmp: str) -> None:
         # setting the miner is on now (and whether saving it worked).
         saved_runs = webui_mod.RUNS_DIR
         runs_dir = os.path.join(tmp, "activity-runs")
-        test_ip = "10.9.9.8"
+        test_ip = "192.0.2.20"
         state_folder = os.path.join(runs_dir, f"{test_ip}_80_2026-01-01_00-00-00")
         os.makedirs(state_folder, exist_ok=True)
         run_json = os.path.join(state_folder, "run.json")
@@ -1052,12 +1060,12 @@ def test_sweep_window(tmp: str) -> None:
           shipped["timing"]["measure_time_seconds"] == 180,
           str(shipped["timing"].get("measure_time_seconds")))
 
-    # A board like the QAXE at 192.0.2.121: it declares 500-1000 MHz and
+    # A board like an AxeOS miner at 192.0.2.121: it declares 500-1000 MHz and
     # 1120-1400 mV with an absolute minimum of 1050 mV. The tool window starts
     # lower, so the plan must start at the board's own minimum - never below it.
     asic = {
         "ASICModel": "BM1370",
-        "deviceModel": "TEST-QAXE",
+        "deviceModel": "TEST-AXEOS",
         "defaultFrequency": 600,
         "defaultVoltage": 1150,
         "absMinVoltage": 1050,

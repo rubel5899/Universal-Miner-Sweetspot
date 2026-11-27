@@ -21,13 +21,12 @@ its report says whether that exact device is writable, and why.
 ## Windows EXE (no Python needed)
 
 A ready-built single file ships in the repository root as
-[`Universal-Miner-Sweetspot.exe`](Universal-Miner-Sweetspot.exe), and the same
-file is attached to the **Releases** page. Download or copy it to a normal
-folder you can write to (not `C:\Program Files`), and run it:
+[`Universal-Miner-Sweetspot.exe`](Universal-Miner-Sweetspot.exe). Download or
+copy it to a normal folder you can write to (not `C:\Program Files`), and run it:
 
 ```powershell
 Universal-Miner-Sweetspot.exe discover
-Universal-Miner-Sweetspot.exe scan 192.168.0.154
+Universal-Miner-Sweetspot.exe scan 192.0.2.10
 Universal-Miner-Sweetspot.exe web --open
 ```
 
@@ -40,9 +39,24 @@ a temporary folder. Build it yourself with:
 
 ```powershell
 python -m PyInstaller --onefile --name Universal-Miner-Sweetspot ^
+  --icon "tiktok-app-icon.ico" ^
   --add-data "config.json;." --add-data "royal_R_3d_loop.gif;." --add-data "brand.mp4;." ^
   --exclude-module cv2 sweetspot.py
 ```
+
+`tiktok-app-icon.ico` is the multi-size Windows icon generated from
+`tiktok app logo.jpg`; the build embeds it into the EXE.
+
+---
+
+## macOS app (static checks only)
+
+`macos/Universal Miner Sweetspot - Mac.zip` contains an unsigned `.app` bundle
+with both Intel and Apple Silicon Python runtimes. It was inspected statically
+on Windows (ZIP integrity, plist parse, shell syntax, Mach-O headers and file
+hashes) but it is **NOT RUNTIME-TESTED ON A REAL MAC**. Launcher execution,
+Gatekeeper/quarantine behaviour and first-run dialogs remain unverified. The
+app console binds to `127.0.0.1` only. See `macos/README-Mac.txt` for details.
 
 ---
 
@@ -77,7 +91,7 @@ Three more helpers:
 | File | What it does |
 |---|---|
 | `Find-Miners.bat` | Scans the local network, lists every miner with its firmware, writes `network-report.html`, and lets you pick one. Read-only. |
-| `Open-Console.bat` | Starts the local web console in the background and opens it in your browser, then closes its own window. The server keeps running with no window; a startup error keeps the window open with the end of `console-server.log`. `console.bat` is an alias. Click a miner's IP to see its sweet-spot page, start or stop a sweep, and open the report. |
+| `Open-Console.bat` | Starts the local web console in the background, waits for the port it actually bound, opens that URL in your browser, then closes its own window. A second launch opens the existing dashboard instead of starting another server. The server keeps running with no window; a startup error keeps the window open with the end of the per-user `console-startup.log`. `console.bat` is an alias. Foreign programs are never stopped. |
 | `Scan-Miner.bat` | Read-only. Detects one miner's firmware and prints its limits. Changes nothing. |
 | `Run-Multiple-Miners.bat` | Scan several IPs, then ask about each programmable one in turn. There is no unattended multi-miner sweep and nothing is saved automatically. |
 
@@ -85,9 +99,9 @@ Prefer the command line? Same thing:
 
 ```powershell
 python sweetspot.py discover                     # find miners, then pick one
-python sweetspot.py scan 192.168.0.154          # read-only detection
+python sweetspot.py scan 192.0.2.10          # read-only detection
 python sweetspot.py web --open                   # local console in the browser
-python sweetspot.py run  192.168.0.154          # sweep (asks first)
+python sweetspot.py run  192.0.2.10          # sweep (asks first)
 ```
 
 ---
@@ -134,7 +148,7 @@ shared model name, a similar ASIC, or a firmware version prefix.
 
 ```powershell
 python sweetspot.py discover
-python sweetspot.py discover --subnet 192.168.0.0/24
+python sweetspot.py discover --subnet 192.0.2.0/24
 python sweetspot.py discover --json
 python sweetspot.py discover --all --yes
 python sweetspot.py discover --open          # write the HTML and open it
@@ -148,9 +162,9 @@ Found 3 miner(s):
 
    #  IP              Firmware                  Tune  Open  Details
   --  ----------------------------------------------------------------------
-   1  192.168.0.154   AxeOS / ESP-Miner         yes   yes   gamma v2.15.1
-   2  192.168.0.160   BraiinsOS / BOS+          yes   yes   S19j Pro
-   3  192.168.0.161   Bitmain stock (Antminer)  no    no    Antminer S19
+   1  192.0.2.10   AxeOS / ESP-Miner         yes   yes   gamma v2.15.1
+   2  192.0.2.11   BraiinsOS / BOS+          yes   yes   S19j Pro
+   3  192.0.2.12   Bitmain stock (Antminer)  no    no    Antminer S19
 
   Which one do you want to check? [1-3, numbers like '1 3', a=all, q=quit]:
 ```
@@ -161,7 +175,7 @@ same read-only detection as `scan`, then asks whether to sweep it.
 
 | Option | Meaning |
 |---|---|
-| `--subnet SPEC` | What to search. `192.168.0.0/24`, `192.168.0`, or repeat it for several networks. Default: this PC's own /24. |
+| `--subnet SPEC` | What to search. `192.0.2.0/24`, `192.0.2`, or repeat it for several networks. Default: this PC's own /24. |
 | `--ports LIST` | Ports to probe. Default `80,8080,443,4028,50051`. |
 | `--probe-timeout N` | Per-port connect timeout while searching (default 0.35 s). |
 | `--workers N` | Parallel connections (default 128). |
@@ -171,7 +185,7 @@ same read-only detection as `scan`, then asks whether to sweep it.
 | `--html [PATH]` | Write a browser-viewable report. Default `network-report.html` next to `sweetspot.py`. |
 | `--no-html` | Do not write the HTML report. |
 | `--open` | Open the HTML report in the default browser when the scan finishes. |
-| `--console-url URL` | Base URL the miner IPs in the report link to (default `http://127.0.0.1:8765`). |
+| `--console-url URL` | Base URL the miner IPs in the report link to (default: the running console's actual URL, otherwise `http://127.0.0.1:8765`). |
 | `--no-links` | Write the report with plain, non-clickable IPs. |
 | `--no-save` | Do not write `devices/<ip>.json`. |
 | `--json` | Print the discovery result as JSON and stop (no picker, no HTML). |
@@ -194,7 +208,7 @@ do not need to keep the GIF next to the HTML.
 
 ```powershell
 python sweetspot.py discover --html                 # network-report.html
-python sweetspot.py discover --html D:\miners.html  # somewhere else
+python sweetspot.py discover --html miners.html  # somewhere else
 python sweetspot.py discover --open                 # write it and open it
 python sweetspot.py discover --no-html              # terminal list only
 ```
@@ -202,9 +216,9 @@ python sweetspot.py discover --no-html              # terminal list only
 ### `scan <ip>` - look first, change nothing
 
 ```powershell
-python sweetspot.py scan 192.168.0.154
-python sweetspot.py scan 192.168.0.154 --json
-python sweetspot.py scan 192.168.0.154 --user root --password secret
+python sweetspot.py scan 192.0.2.10
+python sweetspot.py scan 192.0.2.10 --json
+python sweetspot.py scan 192.0.2.10 --user root --password <your-password>
 ```
 
 Shows:
@@ -223,10 +237,10 @@ It also writes `devices/<ip>.json` (see below). Add `--no-save` to skip that,
 ### `run <ip>` - the sweep
 
 ```powershell
-python sweetspot.py run 192.168.0.154
-python sweetspot.py run 192.168.0.154 --plan grid --yes
-python sweetspot.py run 192.168.0.154 --priority hashrate
-python sweetspot.py run 192.168.0.154 --dry-run
+python sweetspot.py run 192.0.2.10
+python sweetspot.py run 192.0.2.10 --plan grid --yes
+python sweetspot.py run 192.0.2.10 --priority hashrate
+python sweetspot.py run 192.0.2.10 --dry-run
 ```
 
 | Option | Meaning |
@@ -261,7 +275,7 @@ stage 3: one step either side of the winner  2 points
 ### `resume --dir <folder>` - continue an interrupted run
 
 ```powershell
-python sweetspot.py resume --dir runs/192.168.0.154_2026-10-25_19-03-20
+python sweetspot.py resume --dir runs/192.0.2.10_2026-10-25_19-03-20
 ```
 
 Reads `run.json` from that folder, keeps every point that already produced a
@@ -279,21 +293,39 @@ Lists every `devices/<ip>.json` with its firmware and whether it is programmable
 ### `web` - the local console
 
 ```powershell
-python sweetspot.py web            # http://127.0.0.1:8765/network
+python sweetspot.py web            # prefers http://127.0.0.1:8765/network
 python sweetspot.py web --open     # same, and opens the browser
 python sweetspot.py web --port 8766
 ```
 
+Port 8765 is preferred, but a conflict is no longer fatal. The console binds
+its socket first; if 8765 is occupied it tries 8766, 8767 and the next ports,
+then an OS-assigned port. The bound socket is kept open, so nothing can take
+the chosen port before the server uses it. Every URL printed, opened, stored,
+or written into a regenerated report uses that actual port. A program already
+holding 8765 is left running; the console never kills it.
+
 Or just double-click **`Open-Console.bat`** (or `console.bat`, same thing).
-It starts the server with no window, waits until the port answers, opens the
-console in your browser, and then closes its own launcher window. The server
-keeps running after that; stop it with **`Stop-Console.bat`**. Output is
-appended to `console-server.log`. If startup fails - Python missing, a bad
-`config.json`, or another program on port 8765 - the launcher stays open and
-prints the end of `console-server.log`, so the error is never hidden along with
-the window. If another program already answers on port 8765, the launcher says
-which process it is and refuses to pretend the console started; only a stale
-`python -m http.server 8765` is stopped automatically.
+It starts the server with no window, reads the port and URL from
+`console-state.json`, opens the recorded URL in your browser, and then closes
+its launcher window. Launching it again opens the existing dashboard instead
+of starting a second server. The server keeps running after that; stop only
+that console with **`Stop-Console.bat`**, which checks the recorded PID,
+command line, ownership of the recorded port and `Server` header before
+stopping anything.
+
+State and diagnostics live in `%LOCALAPPDATA%\Universal-Miner-Sweetspot`
+(override with `SWEETSPOT_STATE_DIR`), not beside the EXE:
+
+- `console-state.json` - `pid`, `port`, `host`, `url`, attempted ports
+- `console-startup.log` - startup output and the exact bind error
+
+If startup fails, the launcher stays open and prints the end of
+`console-startup.log`; a windowless EXE also shows a short error dialog with
+that log path. No secrets are written to either file. If `network-report.html`
+is missing, the console runs one read-only scan after binding and writes the
+report with links pointing at the actual port, so opening the console does not
+land on an empty page.
 
 The console serves two pages from one local web server:
 
@@ -302,13 +334,12 @@ The console serves two pages from one local web server:
 | `/network` | The `network-report.html` that `discover` wrote. The IP of every miner is a link; the page inlines the report and rewrites those links to `/miner/<ip>`, so a click always stays on the console that served it. |
 | `/miner/<ip>` | That miner's sweet-spot page: model, firmware, live hashrate, power, J/TH, ASIC and VR temperature, frequency, voltage, fan, the declared operating envelope, the guards, the sweep plan it *would* run, and what the saved runs actually verified. |
 
-The miner IPs in the saved `network-report.html` point at
-`http://127.0.0.1:8765/miner/<ip>`, so opening that file directly only works
-while the console is running (start it with `Open-Console.bat`; `Find-Miners.bat`
-offers to). Served through the console the links are relative, so they still
-work if the console runs on another port. Use `discover --no-links` if you want
-a report with plain, non-clickable IPs, or `--console-url` if you serve the
-console on another host.
+A report regenerated at console startup points its miner IPs at the port that
+was actually bound. An older report may still contain `8765` links from when
+it was written; served through the console those links are rewritten to
+relative `/miner/<ip>` paths, so a click stays on the console that rendered the
+page even after a fallback port change. Use `discover --no-links` for plain,
+non-clickable IPs, or `--console-url` to choose a different host.
 
 **Start / Stop / Open report** are on every miner page:
 
@@ -345,9 +376,11 @@ console on another host.
   the adapter (AxeOS: `GET /api/system/info`), so every number, unit and
   freshness stamp on the page is a new firmware read. A field the firmware does
   not report is shown as unavailable, never as zero.
-- The page keeps the CSRF token, same-origin check, allow-listed POST routes,
-  and loopback-only default bind. `/start`, `/stop` and `/save` are the only
-  POST routes. `/save` acts only after the browser confirmation and reuses the
+- The page requires an explicit loopback origin (`http://127.0.0.1`,
+  `http://localhost` or `http://[::1]` on the bound port) with a page token,
+  and uses an enforced loopback-only bind. Non-loopback hosts are refused
+  before any socket is created; there is no LAN opt-in. `/start`, `/stop` and
+  `/save` are the only POST routes. `/save` acts only after the browser confirmation and reuses the
   same re-detect / validate / apply / read-back / restore-on-failure path as the
   CLI; `/start` and `/stop` use the existing snapshot/guard/restore path.
 
@@ -591,7 +624,7 @@ constraints do not declare a valid power-target minimum and maximum.
 The window is a request, not a promise: every planned point is an option the
 firmware itself declares, clipped to the window. A board whose own minimum is
 higher than `voltage_floor` starts at that minimum, and the console says so.
-For example, the QAXE at `192.168.0.121` declares 500-1000 MHz and 1120-1400 mV
+For example, an AxeOS miner at `192.0.2.13` declares 500-1000 MHz and 1120-1400 mV
 (absolute minimum 1050 mV), so its sweep covers 525-1000 MHz but its voltage
 stage starts at 1120 mV even though the tool's floor is 1100 mV.
 
@@ -650,7 +683,7 @@ python tools/mock_miner.py --mode axeos --port 8080
 python sweetspot.py scan 127.0.0.1:8080
 python sweetspot.py run  127.0.0.1:8080
 
-python tools/mock_miner.py --mode braiinsos --port 8081 --auth root:secret
+python tools/mock_miner.py --mode braiinsos --port 8081 --auth root:example
 python tools/mock_miner.py --mode closed    --port 8082
 python tools/mock_miner.py --mode cgminer   --port 4028
 ```
@@ -705,9 +738,15 @@ minerscan/
         axeos.py          frequency + core voltage
         braiinsos.py      power target
         cgminer.py        read-only telemetry
+macos/
+    README-Mac.txt        macOS notes (static checks only)
+    Universal Miner Sweetspot - Mac.zip  unsigned macOS app bundle;
+                          NOT RUNTIME-TESTED ON A REAL MAC
 tools/
     mock_miner.py         fake miners for testing
     selftest.py           end-to-end test suite
+    test_port_repair.py   port-conflict and launcher regressions
+    test_console_security.py  loopback and CSRF regressions
 ```
 
 ---

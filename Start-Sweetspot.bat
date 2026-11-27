@@ -20,7 +20,7 @@ echo.
 echo The miner's original settings are restored when the sweep ends.
 echo.
 
-set /p IP=Enter the miner IP address (e.g. 192.168.0.154):
+set /p IP=Enter the miner IP address (e.g. 192.0.2.10):
 if "%IP%"=="" goto :cancel
 
 echo.

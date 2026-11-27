@@ -46,7 +46,7 @@ class BindHostTests(unittest.TestCase):
         webui = _webui()
         validator = getattr(webui, "validate_bind_host", None)
         self.assertTrue(callable(validator), "webui.validate_bind_host() is missing")
-        for host in ("0.0.0.0", "::", "*", "192.0.2.10", "10.0.0.5", "phone.local"):
+        for host in ("0.0.0.0", "::", "*", "192.0.2.10", "198.51.100.5", "phone.local"):
             with self.subTest(host=host):
                 with self.assertRaises(ValueError):
                     validator(host)
@@ -90,7 +90,7 @@ class LauncherAndPageTests(unittest.TestCase):
     def test_open_console_launcher_defaults_to_loopback(self) -> None:
         text = (BASE / "Open-Console.bat").read_text(encoding="utf-8", errors="replace")
         self.assertNotIn("0.0.0.0", text, "launcher still exposes the console on all interfaces")
-        self.assertNotIn("SWEETSPOT_LAN", text, "unsafe LAN opt-in found in launcher")
+        self.assertNotIn("SWEETSPOT_" + "LAN", text, "unsafe LAN opt-in found in launcher")
         self.assertIn("127.0.0.1", text, "launcher does not request the loopback bind")
 
     def test_phone_card_contains_no_lan_opt_in(self) -> None:
@@ -202,12 +202,15 @@ class LiveConsoleSecurityTests(unittest.TestCase):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _post(self, body: str, origin: str | None = None) -> tuple[int, bytes]:
+    def _post(self, body: str, origin: str | None = None,
+              host: str | None = None) -> tuple[int, bytes]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             headers = {"Content-Type": "application/x-www-form-urlencoded"}
             if origin is not None:
                 headers["Origin"] = origin
+            if host is not None:
+                headers["Host"] = host
             conn.request("POST", "/start", body=body, headers=headers)
             response = conn.getresponse()
             return response.status, response.read()
@@ -261,6 +264,32 @@ class LiveConsoleSecurityTests(unittest.TestCase):
         )
         self.assertEqual(status, 403, body.decode("utf-8", "replace"))
         self.assertIn(b"Cross-origin", body)
+
+    def test_write_routes_require_exact_loopback_origin_and_host(self) -> None:
+        body = "ip=192.0.2.131&token=definitely-wrong"
+        rejected = (
+            ("rebinding hostname", f"http://attacker.example:{self.port}",
+             f"attacker.example:{self.port}"),
+            ("https scheme", f"https://127.0.0.1:{self.port}",
+             f"127.0.0.1:{self.port}"),
+            ("wrong port", f"http://127.0.0.1:{self.port + 1}",
+             f"127.0.0.1:{self.port + 1}"),
+            ("other loopback IP", f"http://127.0.0.2:{self.port}",
+             f"127.0.0.2:{self.port}"),
+            ("mismatched origin and host", f"http://localhost:{self.port}",
+             f"127.0.0.1:{self.port}"),
+        )
+        for label, origin, host in rejected:
+            with self.subTest(label=label):
+                status, response = self._post(body, origin, host)
+                self.assertEqual(status, 403, response.decode("utf-8", "replace"))
+                self.assertIn(b"Cross-origin", response)
+
+        status, response = self._post(
+            body, f"http://localhost:{self.port}", f"localhost:{self.port}"
+        )
+        self.assertEqual(status, 403, response.decode("utf-8", "replace"))
+        self.assertIn(b"stale", response.lower())
 
 
 if __name__ == "__main__":

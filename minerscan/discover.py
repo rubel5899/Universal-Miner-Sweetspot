@@ -82,7 +82,7 @@ def local_addresses() -> List[str]:
 
 
 def parse_subnet(text: str) -> ipaddress.IPv4Network:
-    """Accept ``192.168.0.0/24``, ``192.168.0``, ``192.168.0.154`` or ``10.0.0.0/16``."""
+    """Accept ``192.0.2.0/24``, ``192.0.2``, ``192.0.2.10`` or ``198.51.100.0/24``."""
     value = (text or "").strip()
     if not value:
         raise ValueError("empty subnet")
@@ -332,7 +332,7 @@ def discover(
         networks = default_subnets()
     if not networks:
         raise ValueError(
-            "could not work out the local network - pass --subnet, e.g. --subnet 192.168.0.0/24"
+            "could not work out the local network - pass --subnet, e.g. --subnet 192.0.2.0/24"
         )
 
     port_list = [int(port) for port in (ports or DISCOVERY_PORTS)]

@@ -102,7 +102,7 @@ def safe_name(text: str) -> str:
 
 
 def parse_target(raw: str):
-    """Turn ``192.168.0.154`` or ``192.168.0.154:8080`` or a URL into (host, port)."""
+    """Turn ``192.0.2.10`` or ``192.0.2.10:8080`` or a URL into (host, port)."""
     value = (raw or "").strip()
     if "//" in value:
         value = value.split("//", 1)[1]

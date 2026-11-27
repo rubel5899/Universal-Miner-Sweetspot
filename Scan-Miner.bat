@@ -13,7 +13,7 @@ echo ============================================================
 echo   Miner firmware scan  (read-only, nothing is changed)
 echo ============================================================
 echo.
-set /p IP=Enter the miner IP address (e.g. 192.168.0.154):
+set /p IP=Enter the miner IP address (e.g. 192.0.2.10):
 if "%IP%"=="" goto :end
 
 %PY% sweetspot.py scan %IP%

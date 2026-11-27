@@ -6,7 +6,7 @@ rewrites ``FINAL_RECOMMENDATION.txt`` and ``report.html`` from the recorded
 results.  Useful after a report-layout change, or to rebuild a report whose
 HTML was lost.
 
-    python tools/rerender_report.py runs\\192.168.0.121_2026-11-04_14-35-15
+    python tools/rerender_report.py runs\\192.0.2.13_2026-11-04_14-35-15
     python tools/rerender_report.py runs\\<folder> --open
 """
 

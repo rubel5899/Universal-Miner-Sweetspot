@@ -14,7 +14,7 @@ echo   Sweep several miners, one after another
 echo ============================================================
 echo.
 echo Enter the IPs separated by spaces or commas, for example:
-echo   192.168.0.154 192.168.0.155 192.168.0.156
+echo   192.0.2.10 192.0.2.18 192.0.2.19
 echo.
 set /p LIST=Miner IPs:
 

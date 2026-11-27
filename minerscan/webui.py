@@ -3966,7 +3966,7 @@ def report_path() -> str:
 
 
 #: A miner link written by ``discover`` into the saved report, for example
-#: ``href="http://127.0.0.1:8765/miner/192.168.0.98"``.  Only ``/miner/<ip>``
+#: ``href="http://127.0.0.1:8765/miner/192.0.2.16"``.  Only ``/miner/<ip>``
 #: is matched, so ``/minerlog/<ip>`` links are left alone.
 _REPORT_MINER_LINK = re.compile(rb'href="(?:[^"]*?)/miner/([^"/]+)"')
 
@@ -4259,19 +4259,38 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return {key: values[0] for key, values in fields.items() if values}
 
     def _same_origin(self) -> bool:
-        """Require a present, matching Origin on every miner-control POST.
+        """Require a loopback-only Origin and Host on every miner-control POST.
 
         Missing Origin used to be treated as safe, which let non-browser
-        clients skip the check.  The console is loopback-only, but the write
-        routes still require an explicit same-origin request.
+        clients skip the check.  Comparing Origin's netloc with Host alone is
+        also insufficient: a rebinding hostname could satisfy both headers and
+        read the page token.  Only the console's loopback origins are accepted,
+        with an exact scheme, host and bound port.
         """
-        origin = (self.headers.get("Origin") or "").strip()
-        if not origin:
+        origin_header = (self.headers.get("Origin") or "").strip()
+        host_header = (self.headers.get("Host") or "").strip()
+        if not origin_header or not host_header:
             return False
+        port = BOUND_PORT or DEFAULT_PORT
+        allowed = ("127.0.0.1", "localhost", "::1")
         try:
-            return urlsplit(origin).netloc == (self.headers.get("Host") or "")
+            origin = urlsplit(origin_header)
+            host = urlsplit("http://" + host_header)
+            origin_port = origin.port
+            host_port = host.port
         except ValueError:
             return False
+        if origin.scheme != "http" or origin.username or origin.password:
+            return False
+        if origin.path not in ("", "/") or origin.query or origin.fragment:
+            return False
+        if host.username or host.password or host.path or host.query or host.fragment:
+            return False
+        if origin.hostname not in allowed or host.hostname not in allowed:
+            return False
+        if origin.hostname != host.hostname or origin_port != port or host_port != port:
+            return False
+        return True
 
     def _post_route(self) -> None:
         path = urlsplit(self.path).path
@@ -4710,7 +4729,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         ip = self._as_ip(raw)
         if ip is None:
             self._send(400, render_fatal("That is not a miner address",
-                                         "Use /report/<ipv4>, for example /report/192.168.0.154."), head=head)
+                                         "Use /report/<ipv4>, for example /report/192.0.2.10."), head=head)
             return
         candidates: List[str] = []
         active = active_run(ip)
@@ -4817,7 +4836,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             ip = str(ipaddress.IPv4Address(raw))
         except ValueError:
             self._send(400, render_fatal("That is not a miner address",
-                                         "Use /miner/<ipv4>, for example /miner/192.168.0.154."), head=head)
+                                         "Use /miner/<ipv4>, for example /miner/192.0.2.10."), head=head)
             return
         if not self.slots.acquire(timeout=20):
             self._send(503, render_fatal("The console is busy",

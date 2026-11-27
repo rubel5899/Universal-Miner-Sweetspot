@@ -14,7 +14,7 @@ echo   Find miners on your network  (read-only, nothing changed)
 echo ============================================================
 echo.
 echo Leave this empty to search the network this PC is on,
-echo or type a subnet such as 192.168.0.0/24 or 192.168.1
+echo or type a subnet such as 192.0.2.0/24 or 192.0.2
 echo.
 set /p SUBNET=Subnet [automatic]:
 

@@ -7,14 +7,14 @@ limits, then sweeps those limits and reports the most efficient setting.
 
 Usage
 -----
-    python sweetspot.py scan 192.168.0.154
-    python sweetspot.py scan 192.168.0.154 --json
+    python sweetspot.py scan 192.0.2.10
+    python sweetspot.py scan 192.0.2.10 --json
     python sweetspot.py discover
-    python sweetspot.py discover --subnet 192.168.0.0/24
-    python sweetspot.py run  192.168.0.154
-    python sweetspot.py run  192.168.0.154 --plan grid --yes --save
-    python sweetspot.py save --dir runs/192.168.0.154_2026-10-25_19-03-20
-    python sweetspot.py resume --dir runs/192.168.0.154_2026-10-25_19-03-20
+    python sweetspot.py discover --subnet 192.0.2.0/24
+    python sweetspot.py run  192.0.2.10
+    python sweetspot.py run  192.0.2.10 --plan grid --yes --save
+    python sweetspot.py save --dir runs/192.0.2.10_2026-10-25_19-03-20
+    python sweetspot.py resume --dir runs/192.0.2.10_2026-10-25_19-03-20
     python sweetspot.py web --open
 
 Nothing is written to a miner by ``scan``, ``discover`` or ``web``. ``run`` asks
@@ -1008,7 +1008,7 @@ def cmd_discover(args) -> int:
         return 0
 
     if not found.miners:
-        log("no miner was found - check the subnet, or pass --subnet 192.168.0.0/24")
+        log("no miner was found - check the subnet, or pass --subnet 192.0.2.0/24")
         return 1
 
     if args.all:
@@ -1203,7 +1203,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(p, credentials: bool = True) -> None:
-        p.add_argument("target", help="miner address, e.g. 192.168.0.154 or 192.168.0.154:8080")
+        p.add_argument("target", help="miner address, e.g. 192.0.2.10 or 192.0.2.10:8080")
         p.add_argument("--config", dest="config", default=argparse.SUPPRESS,
                        help="path to config.json (default: next to this script)")
         if credentials:
@@ -1224,7 +1224,7 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--config", dest="config", default=argparse.SUPPRESS,
                           help="path to config.json (default: next to this script)")
     discover.add_argument("--subnet", action="append",
-                          help="network to search, e.g. 192.168.0.0/24 or 192.168.0 "
+                          help="network to search, e.g. 192.0.2.0/24 or 192.0.2 "
                                "(repeatable; default: this PC's own /24)")
     discover.add_argument("--ports",
                           help="ports to probe (default: " +

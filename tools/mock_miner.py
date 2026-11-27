@@ -15,7 +15,7 @@ a real optimum. Nothing here talks to the internet.
 Examples
 --------
     python tools/mock_miner.py --mode axeos --port 8080
-    python tools/mock_miner.py --mode braiinsos --port 8081 --auth root:secret
+    python tools/mock_miner.py --mode braiinsos --port 8081 --auth root:example
     python tools/mock_miner.py --mode closed --port 8082
     python tools/mock_miner.py --mode cgminer --port 4028
 
@@ -603,7 +603,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--frequency", type=float, default=500.0)
     parser.add_argument("--voltage", type=float, default=1100.0)
     parser.add_argument("--power-target", type=float, default=1200.0)
-    parser.add_argument("--auth", help="require basic auth, e.g. root:secret")
+    parser.add_argument("--auth", help="require basic auth, e.g. root:example")
     parser.add_argument("--drop-at", type=int, help="return 503 after this many writes")
     parser.add_argument("--drop-seconds", type=float, default=5.0)
     parser.add_argument("--overclock-disabled", action="store_true",

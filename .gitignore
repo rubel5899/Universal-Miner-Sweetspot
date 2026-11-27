@@ -16,4 +16,14 @@ network-report.html
 # PyInstaller build output
 build/
 dist/
+# Keep the checked-in Windows EXE build recipe; ignore other generated specs.
 *.spec
+!Universal-Miner-Sweetspot.spec
+
+# macOS: publish the ZIP only; the unpacked .app is a local build artifact.
+macos/Universal Miner Sweetspot.app/
+
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
+*.tmp
