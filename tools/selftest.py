@@ -42,6 +42,7 @@ from minerscan import detect as detect_mod  # noqa: E402
 from minerscan import discover as discover_mod  # noqa: E402
 from minerscan import brand as brand_mod  # noqa: E402
 from minerscan import fingerprints as fingerprints_mod  # noqa: E402
+from minerscan import qr as qr_mod  # noqa: E402
 from minerscan import report, sweep  # noqa: E402
 from minerscan import webui as webui_mod  # noqa: E402
 from minerscan.adapters import cgminer as cgminer_mod  # noqa: E402
@@ -569,6 +570,23 @@ def test_discover(tmp: str) -> None:
                 written = fh.read()
             check("written html contains the miner", "AxeOS" in written and "127.0.0.1" in written)
 
+        # A console whose generated report went missing must be able to rebuild
+        # it without a human at the keyboard: no picker, no sweep.
+        auto_path = os.path.join(tmp, "auto-network-report.html")
+        def refuse_input(*args, **kwargs):
+            raise AssertionError("discover --no-picker must not prompt")
+        builtins.input = refuse_input
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = sweetspot.main(["--config", os.path.join(ROOT, "config.json"), "discover",
+                                       "--subnet", "127.0.0.1/32", "--ports", str(port),
+                                       "--html", auto_path, "--no-save", "--no-picker"])
+        finally:
+            builtins.input = original_input
+        check("discover --no-picker exits 0", code == 0, str(code))
+        check("discover --no-picker writes the report",
+              os.path.isfile(auto_path) and os.path.getsize(auto_path) > 500, auto_path)
+
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = sweetspot.main(["--config", os.path.join(ROOT, "config.json"), "discover",
@@ -649,18 +667,18 @@ def test_console(tmp: str) -> None:
         # console serves that file from a different port - or was moved since
         # the scan - the baked-in origin must not send the click elsewhere.
         saved = webui_mod.localise_report_links(
-            b'<a class="iplink" href="http://127.0.0.1:8765/miner/192.168.0.98" '
-            b'target="_blank" rel="noopener"><code>192.168.0.98</code></a>'
-            b'<a href="/minerlog/192.168.0.98">log</a>'
-            b'<a href="/miner/192.168.0.99">already local</a>'
+            b'<a class="iplink" href="http://127.0.0.1:8765/miner/192.0.2.98" '
+            b'target="_blank" rel="noopener"><code>192.0.2.98</code></a>'
+            b'<a href="/minerlog/192.0.2.98">log</a>'
+            b'<a href="/miner/192.0.2.99">already local</a>'
         )
         check("saved miner links are made console-relative",
-              b'href="/miner/192.168.0.98"' in saved and b"127.0.0.1:8765" not in saved,
+              b'href="/miner/192.0.2.98"' in saved and b"127.0.0.1:8765" not in saved,
               saved.decode("utf-8", "replace"))
         check("firmware-log links keep their own route",
-              b'href="/minerlog/192.168.0.98"' in saved)
+              b'href="/minerlog/192.0.2.98"' in saved)
         check("already local miner links are left alone",
-              b'href="/miner/192.168.0.99"' in saved)
+              b'href="/miner/192.0.2.99"' in saved)
 
         # Serve the report exactly as ``discover`` wrote it: links to the
         # default console origin, while this console listens on another port.
@@ -1034,12 +1052,12 @@ def test_sweep_window(tmp: str) -> None:
           shipped["timing"]["measure_time_seconds"] == 180,
           str(shipped["timing"].get("measure_time_seconds")))
 
-    # A board like the QAXE at 192.168.0.121: it declares 500-1000 MHz and
+    # A board like the QAXE at 192.0.2.121: it declares 500-1000 MHz and
     # 1120-1400 mV with an absolute minimum of 1050 mV. The tool window starts
     # lower, so the plan must start at the board's own minimum - never below it.
     asic = {
         "ASICModel": "BM1370",
-        "deviceModel": "RUBEL-QAXE",
+        "deviceModel": "TEST-QAXE",
         "defaultFrequency": 600,
         "defaultVoltage": 1150,
         "absMinVoltage": 1050,
@@ -1572,6 +1590,37 @@ def test_safety_gates(tmp: str) -> None:
           f"code={code} prompts={len(prompts)} calls={calls}")
 
 
+def test_qr(tmp: str) -> None:
+    """The phone card's QR code must render with no OpenCV installed."""
+    url = "http://192.0.2.121:8765/miner/192.0.2.131"
+    svg = webui_mod._qr_svg(url)
+    check("phone card QR is an inline SVG", "<svg" in svg and "pc-qr-svg" in svg,
+          svg[:80])
+    check("phone card QR has dark modules", svg.count("M") > 100,
+          str(svg.count("M")))
+    check("phone card QR is labelled with the link", url in svg)
+
+    card = webui_mod.phone_card("192.0.2.131", "127.0.0.1:8765")
+    check("phone card embeds a real QR, not a placeholder",
+          "pc-qr-svg" in card and "OpenCV" not in card)
+
+    matrix = qr_mod.matrix_for(url)
+    check("QR matrix is a square of the expected size",
+          bool(matrix) and len(matrix) == len(matrix[0]) == 29,
+          f"{len(matrix)}x{len(matrix[0]) if matrix else 0}")
+    finder = [[matrix[y][x] for x in range(7)] for y in range(7)]
+    check("QR has a finder pattern in the top-left corner",
+          all(finder[0]) and all(finder[6])
+          and all(finder[y][0] and finder[y][6] for y in range(7))
+          and bool(finder[3][3]))
+    check("QR generation is deterministic", qr_mod.matrix_for(url) == matrix)
+
+    with open(os.path.join(ROOT, "minerscan", "webui.py"), "r", encoding="utf-8") as fh:
+        source = fh.read()
+    check("QR rendering has no OpenCV dependency",
+          "import cv2" not in source and "cv2." not in source)
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Self-test the sweet-spot finder.")
     parser.add_argument("--full", action="store_true", help="also test reboot recovery")
@@ -1580,7 +1629,7 @@ def main(argv: List[str] | None = None) -> int:
 
     tests = [test_axeos, test_failed_run, test_guard, test_braiinsos, test_auth, test_closed,
              test_cgminer, test_unreachable, test_discover, test_console, test_cli_json,
-             test_sweep_window, test_safety_gates]
+             test_sweep_window, test_safety_gates, test_qr]
     if args.full:
         tests.append(test_dropout)
 
