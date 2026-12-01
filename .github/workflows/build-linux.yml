@@ -1,0 +1,32 @@
+name: Build Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'sweetspot.py'
+      - 'minerscan/**'
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+      - name: Build
+        run: pyinstaller --onefile --name universal-miner-sweetspot sweetspot.py
+      - name: Verify build
+        run: |
+          ls -la dist/
+          test -f dist/universal-miner-sweetspot
+          file dist/universal-miner-sweetspot
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-miner-sweetspot-linux
+          path: dist/universal-miner-sweetspot
