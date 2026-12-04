@@ -73,6 +73,7 @@ jobs:
             "--noconfirm",
             "--onefile",
             "--name", "${{ env.APP_NAME }}",
+            "--collect-submodules", "minerscan",
             "sweetspot.py"
           )
           foreach ($data in @("config.json", "royal_R_3d_loop.gif", "brand.mp4")) {
@@ -161,7 +162,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ARGS=(--clean --noconfirm --windowed --name "$APP_NAME" sweetspot.py)
+          ARGS=(--clean --noconfirm --windowed --name "$APP_NAME" --collect-submodules minerscan sweetspot.py)
           for data in config.json royal_R_3d_loop.gif brand.mp4; do
             if [ -f "$data" ]; then
               ARGS+=(--add-data "$data:.")
@@ -262,7 +263,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ARGS=(--clean --noconfirm --onefile --name "$APP_NAME" sweetspot.py)
+          ARGS=(--clean --noconfirm --onefile --name "$APP_NAME" --collect-submodules minerscan sweetspot.py)
           for data in config.json royal_R_3d_loop.gif brand.mp4; do
             if [ -f "$data" ]; then
               ARGS+=(--add-data "$data:.")
