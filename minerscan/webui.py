@@ -772,8 +772,9 @@ def run_log_card(c: Dict[str, Any], ip: str) -> str:
     if report:
         rec = report.get("recommendation") or {}
         best = rec.get("efficiency") or rec.get("balanced") or {}
+        folder = report.get("folder") or "—"
         rows.append(
-            f'<div class="runrow"><span>Last run</span><b>{esc(report.get("folder") or "\u2014")}</b></div>'
+            f'<div class="runrow"><span>Last run</span><b>{esc(folder)}</b></div>'
             f'<div class="runrow"><span>Status</span><b>{esc(report.get("status") or "unknown")}</b></div>'
             f'<div class="runrow"><span>Points tested</span><b>{esc(len(report.get("results") or []))}</b></div>'
         )
