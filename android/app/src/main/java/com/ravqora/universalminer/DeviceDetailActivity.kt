@@ -30,9 +30,10 @@ class DeviceDetailActivity : AppCompatActivity() {
         b.detailText.text = getString(R.string.status_loading)
         lifecycleScope.launch {
             val res = withContext(Dispatchers.IO) { MinerApi.fetchSystemInfo(ip) }
-            b.detailText.text = res.fold(onSuccess = { format(it) }, onFailure = { getString(R.string.status_error) + "
-
-" + (it.message ?: "") })
+            b.detailText.text = res.fold(
+                onSuccess = { format(it) },
+                onFailure = { getString(R.string.status_error) + "\n\n" + (it.message ?: "") }
+            )
         }
     }
 
@@ -49,7 +50,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             appendLine("Firmware: ${str("version")}")
             appendLine("Hashrate: ${num("hashRate", " GH/s")}")
             appendLine("Power: ${num("power", " W")}")
-            appendLine("Temp: ${num("temp", " ?C")}")
+            appendLine("Temp: ${num("temp", " C")}")
             appendLine("Voltage: ${num("voltage", " mV")}")
             appendLine("Frequency: ${num("frequency", " MHz")}")
             appendLine("Fan: ${num("fanspeed", " %")}")
