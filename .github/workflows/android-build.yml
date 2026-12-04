@@ -1,0 +1,52 @@
+name: Android Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: App version name (e.g. 1.0.0)
+        required: false
+        default: 1.0.0
+  push:
+    tags:
+      - 'android-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Set version
+        run: |
+          VERSION="${{ github.event.inputs.version || '1.0.0' }}"
+          sed -i "s/versionName = \".*\"/versionName = \"${VERSION}\"/" app/build.gradle.kts
+      - name: Build debug APK
+        run: gradle :app:assembleDebug
+      - name: Build release APK (unsigned unless signing secrets configured)
+        run: gradle :app:assembleRelease
+      - name: Collect artifacts
+        run: |
+          mkdir -p ../dist/android
+          cp app/build/outputs/apk/debug/*.apk ../dist/android/ || true
+          cp app/build/outputs/apk/release/*.apk ../dist/android/ || true
+          cd ../dist/android
+          for f in *; do [ -f "$f" ] && sha256sum "$f" > "$f.sha256"; done
+          ls -la
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-miner-sweetspot-android-apk
+          path: dist/android/*
+          if-no-files-found: error

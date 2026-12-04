@@ -1,0 +1,383 @@
+name: Release Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (example: 1.2.3). Used for artifact names."
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: Universal-Miner-Sweetspot
+  PYTHON_VERSION: "3.11"
+  PYINSTALLER_VERSION: "6.22.3"
+
+jobs:
+  prepare:
+    name: Prepare version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            echo "Version is empty" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $VERSION"
+
+  windows:
+    name: Windows portable EXE + installer
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout clean source
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller==${{ env.PYINSTALLER_VERSION }}"
+
+      - name: Build portable EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $args = @(
+            "--clean",
+            "--noconfirm",
+            "--onefile",
+            "--name", "${{ env.APP_NAME }}",
+            "sweetspot.py"
+          )
+          foreach ($data in @("config.json", "royal_R_3d_loop.gif", "brand.mp4")) {
+            if (Test-Path $data) {
+              $args += @("--add-data", "$data;.")
+            } else {
+              Write-Host "Optional data file missing, skipping: $data"
+            }
+          }
+          if (Test-Path "tiktok-app-icon.ico") {
+            $args += @("--icon", "tiktok-app-icon.ico")
+          } else {
+            Write-Host "Icon not present in clean checkout; building without icon"
+          }
+          python -m PyInstaller @args
+          if (-not (Test-Path "dist/${{ env.APP_NAME }}.exe")) {
+            throw "Expected EXE not found: dist/${{ env.APP_NAME }}.exe"
+          }
+
+      - name: Smoke test CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $help = & "dist/${{ env.APP_NAME }}.exe" --help 2>&1 | Out-String
+          Write-Host $help
+          if ($help -notmatch "scan") { throw "Smoke test failed: --help output missing 'scan'" }
+          if ($help -notmatch "discover") { throw "Smoke test failed: --help output missing 'discover'" }
+
+      - name: Package portable EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path artifact | Out-Null
+          Copy-Item "dist/${{ env.APP_NAME }}.exe" "artifact/${{ env.APP_NAME }}-$env:VERSION-windows-portable.exe"
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
+          & $iscc "/DAppVersion=$env:VERSION" "/DSourceExe=$((Resolve-Path 'dist/${{ env.APP_NAME }}.exe').Path)" "/DOutputDir=$((Resolve-Path 'artifact').Path)" "scripts/packaging/Universal-Miner-Sweetspot.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = Get-ChildItem artifact -File
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Path "artifact/SHA256SUMS-windows.txt" -Encoding ascii
+          Get-Content "artifact/SHA256SUMS-windows.txt"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-windows
+          path: artifact/*
+
+  macos:
+    name: macOS unsigned app + DMG
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout clean source
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller==${PYINSTALLER_VERSION}"
+
+      - name: Build macOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--clean --noconfirm --windowed --name "$APP_NAME" sweetspot.py)
+          for data in config.json royal_R_3d_loop.gif brand.mp4; do
+            if [ -f "$data" ]; then
+              ARGS+=(--add-data "$data:.")
+            else
+              echo "Optional data file missing, skipping: $data"
+            fi
+          done
+          python -m PyInstaller "${ARGS[@]}"
+          test -d "dist/${APP_NAME}.app"
+
+      - name: Smoke test CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="dist/${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
+          test -x "$CLI"
+          HELP="$("$CLI" --help 2>&1)"
+          echo "$HELP"
+          echo "$HELP" | grep -q "scan"
+          echo "$HELP" | grep -q "discover"
+
+      - name: Create Gatekeeper README
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > dist/GATEKEEPER-README.txt <<'EOF'
+          Universal Miner Sweetspot - Unsigned macOS Build
+          ================================================
+
+          This macOS .app and DMG are unsigned and not notarized.
+
+          If macOS blocks the app:
+          1. Right-click (or Control-click) Universal-Miner-Sweetspot.app and choose Open.
+          2. Click Open in the Gatekeeper dialog.
+          3. If needed, go to System Settings > Privacy & Security and allow the app.
+
+          You can also remove the quarantine attribute from Terminal:
+            xattr -dr com.apple.quarantine "/Applications/Universal-Miner-Sweetspot.app"
+
+          Only run builds you trust. Verify SHA256 checksums before installing.
+          EOF
+
+      - name: Package macOS zip and DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          ditto -c -k --sequesterRsrc --keepParent "dist/${APP_NAME}.app" "artifact/${APP_NAME}-${VERSION}-macos-unsigned-app.zip"
+          DMG_ROOT="dmg-root"
+          rm -rf "$DMG_ROOT"
+          mkdir -p "$DMG_ROOT"
+          cp -R "dist/${APP_NAME}.app" "$DMG_ROOT/"
+          cp dist/GATEKEEPER-README.txt "$DMG_ROOT/"
+          hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_ROOT" -ov -format UDZO "artifact/${APP_NAME}-${VERSION}-macos-unsigned.dmg"
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifact
+          OUT="SHA256SUMS-macos.txt"
+          shasum -a 256 $(ls -1 | grep -v "^${OUT}$") > "../${OUT}.tmp"
+          mv "../${OUT}.tmp" "$OUT"
+          cat "$OUT"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-macos
+          path: artifact/*
+
+  linux:
+    name: Linux tar.gz + DEB + AppImage attempt
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout clean source
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev rubygems build-essential rpm
+          sudo gem install --no-document fpm
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller==${PYINSTALLER_VERSION}"
+
+      - name: Build Linux executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--clean --noconfirm --onefile --name "$APP_NAME" sweetspot.py)
+          for data in config.json royal_R_3d_loop.gif brand.mp4; do
+            if [ -f "$data" ]; then
+              ARGS+=(--add-data "$data:.")
+            else
+              echo "Optional data file missing, skipping: $data"
+            fi
+          done
+          python -m PyInstaller "${ARGS[@]}"
+          test -f "dist/${APP_NAME}"
+
+      - name: Smoke test CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x "dist/${APP_NAME}"
+          HELP="$("dist/${APP_NAME}" --help 2>&1)"
+          echo "$HELP"
+          echo "$HELP" | grep -q "scan"
+          echo "$HELP" | grep -q "discover"
+
+      - name: Package tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact pkg/linux
+          cp "dist/${APP_NAME}" "pkg/linux/${APP_NAME}"
+          chmod +x "pkg/linux/${APP_NAME}"
+          tar -C pkg/linux -czf "artifact/${APP_NAME}-${VERSION}-linux-x86_64.tar.gz" "${APP_NAME}"
+
+      - name: Package DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pkg/deb/usr/local/bin pkg/deb/usr/share/doc/${APP_NAME}
+          cp "dist/${APP_NAME}" "pkg/deb/usr/local/bin/${APP_NAME}"
+          chmod +x "pkg/deb/usr/local/bin/${APP_NAME}"
+          cp README.md "pkg/deb/usr/share/doc/${APP_NAME}/README.md" || true
+          fpm -s dir -t deb \
+            -n "universal-miner-sweetspot" \
+            -v "$VERSION" \
+            --architecture amd64 \
+            --description "Universal Miner Sweetspot - miner discovery and tuning console" \
+            --url "https://github.com/${{ github.repository }}" \
+            --license "NOASSERTION" \
+            --maintainer "${{ github.repository_owner }}" \
+            -C pkg/deb \
+            -p "artifact/${APP_NAME}-${VERSION}-linux-amd64.deb" \
+            .
+
+      - name: Attempt AppImage package
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp "dist/${APP_NAME}" "AppDir/usr/bin/${APP_NAME}"
+          chmod +x "AppDir/usr/bin/${APP_NAME}"
+          cat > AppDir/${APP_NAME}.desktop <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=Universal Miner Sweetspot
+          Exec=${APP_NAME}
+          Icon=${APP_NAME}
+          Categories=Utility;
+          Terminal=true
+          DESKTOP
+          cp AppDir/${APP_NAME}.desktop AppDir/usr/share/applications/${APP_NAME}.desktop
+          touch AppDir/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png
+          curl -L -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool AppDir "artifact/${APP_NAME}-${VERSION}-linux-x86_64.AppImage"
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifact
+          OUT="SHA256SUMS-linux.txt"
+          sha256sum $(ls -1 | grep -v "^${OUT}$") > "../${OUT}.tmp"
+          mv "../${OUT}.tmp" "$OUT"
+          cat "$OUT"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-linux
+          path: artifact/*
+
+  checksums:
+    name: Combine checksums
+    needs: [prepare, windows, macos, linux]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+
+      - name: Build combined SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find all-artifacts -type f -not -name 'SHA256SUMS-*.txt' -not -name 'SHA256SUMS.txt' -print0 | sort -z | while IFS= read -r -d '' f; do
+            cp "$f" "release/$(basename "$f")"
+          done
+          cd release
+          sha256sum $(ls -1 | grep -v '^SHA256SUMS.txt$') > ../SHA256SUMS.txt.tmp
+          mv ../SHA256SUMS.txt.tmp SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-checksums
+          path: release/SHA256SUMS.txt
